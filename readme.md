@@ -136,3 +136,20 @@ Dans la dernière section de chaque notebook, deux options :
 **Pipeline utilsée pour récolter le dataset issu de YouTube (utilisé par la version GVHMR)**
 
 - SALAZAR, N., Dellandréa E., Lefort M., & Meyer A., (2026). **XmoPipe: A Pipeline for Large-Scale In-the-Wild Human Motion Dataset Construction**. *International Conference on Computer Animation, Social Agents, and Extended Reality CASAXR 26*.
+
+## Ressources utilisées, notamment dans les notebooks:
+
+### Convolution 1D (GIF)
+- https://u9534056.medium.com/the-great-transformers-c3ac70a1df62
+
+### MLP (Multi-Layer Perceptron)
+- https://www.researchgate.net/publication/308271848_Arabic_Text_Categorization_Using_Support_vector_machine_Naive_Bayes_and_Neural_Network
+
+### MediaPipe / BlazePose skeleton
+- https://www.researchgate.net/figure/The-33-key-skeletal-points-tracked-by-BlazePose-The-angles-formed-by-the-human-joints_fig2_377949935
+
+### SMPL skeleton 1
+- https://research.nvidia.com/labs/sil/projects/kimodo/docs/key_concepts/skeleton.html
+
+### SMPL skeleton 2
+- https://www.frontiersin.org/journals/computer-science/articles/10.3389/fcomp.2024.1379925/full
