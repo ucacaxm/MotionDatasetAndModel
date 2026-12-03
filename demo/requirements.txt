@@ -1,0 +1,11 @@
+# torch CPU suffit (petits modèles) :
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.4
+torchvision           # touche P (explication CNN) ; même index CPU que torch
+mediapipe==1.1.0      # même version partout : les modèles dépendent des squelettes produits
+opencv-python>=4.9
+numpy
+scipy
+pillow
+matplotlib
+gdown
