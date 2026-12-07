@@ -216,6 +216,22 @@ class Painter:
                 cv2.putText(img, str(v), (x - tw // 2, y + th // 2), cv2.FONT_HERSHEY_SIMPLEX,
                             scale, col, 1, cv2.LINE_AA)
 
+    def choices_bar(self, d, w, y, labels):
+        """Ligne des modèles : touche, nom ; le modèle en cours encadré en jaune ; TAB : suivant."""
+        x = 20
+        d.text((x, y), "Modèle :", font=self.f_small, fill=(170, 170, 170), anchor="lm")
+        x += 100
+        for k, (name, active) in enumerate(labels):
+            key = "0" if name.startswith("vos exemples") else str(k + 1)
+            text = f"{key}  {name.replace(' (0)', '')}"
+            tw = d.textlength(text, font=self.f_key if active else self.f_small)
+            if active:
+                d.rounded_rectangle((x - 8, y - 17, x + tw + 8, y + 17), 6, outline=(255, 210, 90), width=2)
+            d.text((x, y), text, font=self.f_key if active else self.f_small,
+                   fill=(255, 210, 90) if active else (230, 230, 230), anchor="lm")
+            x += tw + 34
+        d.text((w - 20, y), "TAB : suivant", font=self.f_key, fill=(255, 210, 90), anchor="rm")
+
     def weights_panel(self, d, w, rows):
         """Barres proportionnelles au nombre de poids : le CNN vidéo écrase les réseaux du squelette."""
         x0, y = w // 2 - 440, 72
@@ -252,7 +268,7 @@ class Painter:
         self._panel(img, (0, 0, w, 50))
         if st["result"]:
             self._panel(img, (0, h - 170, w, h))
-        if st["probs"] is not None:
+        if st["probs"] is not None and not st.get("weights"):
             self._panel(img, (w - 360, 70, w - 20, 70 + 40 * len(HEADS) + 20 + (30 if st["live"] else 0)))
         if st["help"]:
             self._panel(img, (w // 2 - 330, h // 2 - 305, w // 2 + 330, h // 2 + 305), 0.8)
@@ -262,6 +278,9 @@ class Painter:
             self._panel(img, (w // 2 - 260, h // 2 - 150, w // 2 + 260, h // 2 + 180), 0.8)
         if st["perso_counts"] and not st["result"]:
             self._panel(img, (0, h - 50, w, h))
+        if st.get("choices") and not st["result"]:
+            y_sel = h - 80 if st["perso_counts"] else h - 30
+            self._panel(img, (0, y_sel - 22, w, y_sel + 22 if st["perso_counts"] else h))
 
         im = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
         d = ImageDraw.Draw(im)
@@ -275,7 +294,7 @@ class Painter:
         if st["result"]:
             label, color = st["result"]
             d.text((w // 2, h - 85), label, font=self.f_big, fill=color, anchor="mm")
-        if st["probs"] is not None:
+        if st["probs"] is not None and not st.get("weights"):
             x0, y0 = w - 345, 82
             if st["live"]:
                 d.text((x0, y0), "EN DIRECT", font=self.f_key, fill=(255, 90, 90))
@@ -296,6 +315,8 @@ class Painter:
             d.text((w // 2, 70), st["message"], font=self.f_med, fill=(255, 255, 255),
                    anchor="mt", stroke_width=3, stroke_fill=(0, 0, 0))
 
+        if st.get("choices"):
+            self.choices_bar(d, w, h - 80 if st["perso_counts"] and not st["result"] else h - 30, st["choices"])
         if st["perso_counts"] and not st["result"]:
             txt = "Vos exemples :  " + "   ".join(f"{LABEL_FR[l]} {n}" for l, n in st["perso_counts"].items())
             d.text((20, h - 38), txt, font=self.f_small, fill=(230, 230, 230))
@@ -323,8 +344,8 @@ class Painter:
             d.text((x0, y), "Faites un coup droit, un revers, un service ou un smash,", font=self.f_small, fill=(255, 255, 255))
             d.text((x0, y + 30), "puis restez immobile une seconde.", font=self.f_small, fill=(255, 255, 255))
             d.text((x0, y + 60), "Face à la caméra, buste et bras visibles (corps entier si possible).", font=self.f_small, fill=(255, 255, 255))
-            keys = [("1 ... %d" % st["n_sizes"], "modèle entraîné avec plus ou moins de joueurs"),
-                    ("TAB", "changer de modèle : MLP / CNN"),
+            keys = [("1 ... %d" % st["n_sizes"], "choisir le modèle (liste en bas de l'écran)"),
+                    ("TAB", "modèle suivant"),
                     ("I", "le poids des réseaux : MLP, CNN, CNN vidéo"),
                     ("ESPACE", "compte à rebours 3, 2, 1 puis geste"),
                     ("R", "enregistrer un exemple de geste"),
@@ -448,6 +469,10 @@ def main():
     arch = args.arch if args.arch in (models or upper_models) else next(iter(models or upper_models))
     sizes = sorted({n for g in (models, upper_models) for m in g.values() for n in m})   # touches 1..9
     n_players = sizes[-1]                                    # par défaut : le plus de données
+    # Une seule liste, dans l'ordre où on les montre : CNN 1D (1, 5, 45 joueurs), puis MLP.
+    # Touches 1..N pour choisir, TAB pour le suivant. Jambes hors champ : version « haut du corps » du même choix.
+    choice_grid = models or upper_models
+    choices = [(a, n) for a in sorted(choice_grid) for n in sorted(choice_grid[a])]
     for g in (models, upper_models):                         # temps de calcul, pour la touche I
         for m in g.values():
             for p in m.values():
@@ -491,7 +516,7 @@ def main():
     fps_ema, t_prev = 0.0, time.time()
     show_skel, lefty, fullscreen = True, False, False
     show_help, help_until = False, None
-    show_weights, weights_until = False, 0.0         # touche I (et quelques secondes après TAB)
+    show_weights, weights_until = False, 0.0         # touche I
     probs, result, result_until = None, None, 0.0
     live, live_probs, last_live = False, None, 0.0   # mode continu (touche C)
     cache_idx = 0                                    # partie du corps cachée au modèle (touche K)
@@ -541,6 +566,14 @@ def main():
         grid = models or upper_models
         m = grid.get(arch) or next(iter(grid.values()))
         return m.get(n_players) or m[min(m, key=lambda n: abs(n - n_players))]
+
+    def choice_labels():
+        """La liste des modèles en bas de l'écran : (libellé, choisi ?)."""
+        labels = [(f"{'CNN 1D' if a == 'cnn' else a.upper()} · {n} joueur{'s' if n > 1 else ''}",
+                   not use_perso and (a, n) == (arch, n_players)) for a, n in choices]
+        if perso_model is not None:
+            labels.append(("vos exemples (0)", use_perso))
+        return labels
 
     def weights_rows():
         """Lignes du panneau « le poids des réseaux » : CNN vidéo, puis chaque réseau du squelette."""
@@ -794,14 +827,15 @@ def main():
         painter.overlay(frame, {
             "model_desc": ("4. Le squelette seul : 33 points, et rien d'autre" if step == 4 else
                            "Banc d'essai" if essai is not None else
-                           f"{step}. " + describe(current()) if step else describe(current())), "n_sizes": len(sizes),
+                           f"{step}. " + describe(current()) if step else describe(current())), "n_sizes": len(choices),
             "help": show_help, "choose": choosing, "training": training["progress"],
             "cache": CACHES[cache_idx][0] if cache_idx else None,
             "perso_counts": perso_counts if any(perso_counts.values()) else None,
             "fps": fps_ema, "lefty": lefty, "result": result, "live": live,
             "probs": probs if result else (live_probs if live else None),
             "countdown": countdown, "message": message,
-            "weights": weights_rows() if show_weights or now < weights_until else None})
+            "weights": weights_rows() if show_weights or now < weights_until else None,
+            "choices": choice_labels() if step in (5, None) and essai is None else None})
         if step == 5 and attention is not None:      # après les fonds de l'overlay, pour rester lisible
             draw_attention(frame, painter, attention, now)
         cv2.imshow(win, frame)
@@ -817,16 +851,15 @@ def main():
         if key in (ord("q"), 27, ord("m")):           # jamais d'arrêt par erreur en pleine démo
             go_menu()
             continue
-        if ord("1") <= key <= ord("9") and key - ord("1") < len(sizes):
-            n_players, use_perso = sizes[key - ord("1")], False
+        if ord("1") <= key <= ord("9") and key - ord("1") < len(choices):
+            (arch, n_players), use_perso = choices[key - ord("1")], False
             print("Modèle :", describe(current()))
         elif key == ord("0") and perso_model is not None:
             use_perso = True
             print("Modèle :", describe(current()))
-        elif key == 9:                                # TAB
-            others = sorted(set(models) | set(upper_models))
-            arch, use_perso = others[(others.index(arch) + 1) % len(others)], False
-            weights_until = now + 6.0                 # la comparaison des poids, le temps d'en parler
+        elif key == 9:                                # TAB : modèle suivant de la liste
+            i = -1 if use_perso or (arch, n_players) not in choices else choices.index((arch, n_players))
+            (arch, n_players), use_perso = choices[(i + 1) % len(choices)], False
             print("Modèle :", describe(current()))
         elif key == ord("i"):
             show_weights, weights_until = not show_weights, 0.0
