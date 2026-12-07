@@ -712,7 +712,7 @@ def make_attention(lm, att, label):
 def draw_attention(img, p, a, now):
     """Le geste rejoué : plus un point est gros et rouge, plus il a pesé dans la réponse."""
     h = img.shape[0]
-    x0, y0, x1, y1 = 20, 70, 330, h - 350          # au-dessus du bandeau du résultat (h - 170) et de la liste
+    x0, y0, x1, y1 = 20, 70, 270, h - 430          # petit, au-dessus du bandeau du résultat et de la liste
     roi = img[y0:y1 + 130, x0:x1]
     roi[:] = (roi * 0.15 + 12).astype(np.uint8)
     lm, att = a["lm"], a["att"]
@@ -720,9 +720,9 @@ def draw_attention(img, p, a, now):
     f = int(now * TARGET_FPS * 0.75) % T
     xy = lm[:, :, :2]
     lo, hi = xy.reshape(-1, 2).min(0), xy.reshape(-1, 2).max(0)
-    s = min((x1 - x0) / (hi[0] - lo[0] + 1e-6), (y1 - y0 - 40) / (hi[1] - lo[1] + 1e-6)) * 0.9
+    s = min((x1 - x0) / (hi[0] - lo[0] + 1e-6), (y1 - y0 - 70) / (hi[1] - lo[1] + 1e-6)) * 0.9
     c = (lo + hi) / 2
-    pts = [(int((x0 + x1) / 2 + (q[0] - c[0]) * s), int((y0 + y1 + 40) / 2 - (q[1] - c[1]) * s)) for q in xy[f]]
+    pts = [(int((x0 + x1) / 2 + (q[0] - c[0]) * s), int((y0 + y1 + 70) / 2 - (q[1] - c[1]) * s)) for q in xy[f]]
     for u, v in POSE_CONNECTIONS:
         cv2.line(img, pts[u], pts[v], (150, 150, 150), 3, cv2.LINE_AA)
     w = att[max(0, f - 2):f + 3].mean(0)                         # léger lissage du clignotement
@@ -737,7 +737,8 @@ def draw_attention(img, p, a, now):
     cur = x0 + 10 + int(f * (x1 - x0 - 20) / T)
     cv2.line(img, (cur, by), (cur, by + 30), (255, 255, 255), 2)
     pi = _pil(img); d = ImageDraw.Draw(pi)
-    d.text((x0 + 10, y0 + 6), "Ce que le réseau regarde", font=p.f_key, fill=YELLOW)
+    d.text((x0 + 10, y0 + 6), "Ce qu'il regarde", font=p.f_key, fill=YELLOW)
+    d.text((x0 + 10, y0 + 34), a["label"], font=p.f_small, fill=GREY)
     y = by + 36
     for share, name in a["shares"][:3]:
         d.text((x0 + 10, y), f"{share:.0%}  {name}", font=p.f_small, fill=WHITE); y += 28

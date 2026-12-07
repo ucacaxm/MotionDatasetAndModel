@@ -680,9 +680,10 @@ def main():
         if recognized or result is None or time.time() >= result_until:
             probs, result = p_new, label
             result_until = time.time() + RESULT_HOLD_S
-            if recognized and step == 5:
+            if step == 5:                             # même sans geste reconnu : pour son meilleur choix
                 masked = apply_cache(lm, CACHES[cache_idx][1])
-                attention = make_attention(masked, current().attention(masked, k), label)
+                why = f"pour {HEADS_FR[heads[k]].lower()} : {p_new[k]:.0%}" + ("" if recognized else " ?")
+                attention = make_attention(masked, current().attention(masked, k), why)
         print(f"{label[0]:20s} " + "  ".join(f"{h}={p:.2f}" for h, p in zip(heads, p_new))
               + f"   ({fps_ema:.0f} img/s, {len(lm)} images)")
         # Sauvegarde pour analyse (fenêtre classée + buffer brut avec ses temps).
@@ -905,16 +906,19 @@ def main():
         if ord("1") <= key <= ord("9") and key - ord("1") < len(choices):
             (arch, n_players), use_perso = choices[key - ord("1")], False
             print("Modèle :", describe(current()))
+            attention = None                          # les points rouges d'un autre modèle : on les efface
         elif key == ord("0") and perso_model is not None:
             use_perso = True
             note_until = now + 4.0
             note = ("Votre modèle : " + ", ".join(HEADS_FR[h] for h in perso_model.heads) if current() is perso_model
                     else "Modèle perso corps entier : reculez, il faut voir les jambes (ou D D puis T pour le refaire)")
             print("Modèle :", describe(current()))
+            attention = None                          # les points rouges d'un autre modèle : on les efface
         elif key == 9:                                # TAB : modèle suivant de la liste
             i = -1 if use_perso or (arch, n_players) not in choices else choices.index((arch, n_players))
             (arch, n_players), use_perso = choices[(i + 1) % len(choices)], False
             print("Modèle :", describe(current()))
+            attention = None                          # les points rouges d'un autre modèle : on les efface
         elif key == ord("d") and training["progress"] is None:
             if now < delete_armed_until:
                 note, note_until, delete_armed_until = trash_perso(), now + 4.0, 0.0
@@ -926,7 +930,10 @@ def main():
             show_help = False
         elif key == ord("a"):
             show_att = not show_att
-            note, note_until = ("Points rouges affichés" if show_att else "Points rouges masqués (A pour les revoir)"), now + 2.0
+            note = ("Points rouges masqués (A pour les revoir)" if not show_att else
+                    "Points rouges affichés" if attention is not None else
+                    "Points rouges : ils apparaîtront après votre prochain geste")
+            note_until = now + 2.5
         elif key == ord("i"):
             show_weights, weights_until = not show_weights, 0.0
         elif key == ord("r") and countdown_end is None and record_end is None:
