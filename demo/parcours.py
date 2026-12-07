@@ -661,9 +661,14 @@ class PhotoStage:
 # --------------------------------------------------------------------------- #
 # Étape 4 : le mouvement vu comme une image
 # --------------------------------------------------------------------------- #
-def draw_movement(img, p, lm, now):
-    """Panneau : lignes = coordonnées des 33 points, colonnes = temps, cadre = filtre du CNN."""
+def draw_movement(img, p, lm, now, warn=None):
+    """Panneau : lignes = coordonnées des 33 points, colonnes = temps, cadre = filtre du CNN.
+    warn : avertissement écrit en bas de l'écran (ex. bras hors de vue)."""
     h, w = img.shape[:2]
+    if warn:
+        pi = _pil(img); d = ImageDraw.Draw(pi)
+        d.text((20, h - 40), warn, font=p.f_key, fill=(255, 150, 60), stroke_width=2, stroke_fill=(0, 0, 0))
+        img[:] = _bgr(pi)
     x0, y0, x1, y1 = int(w * 0.5), 100, w - 30, int(h * 0.72)
     img[y0 - 40:y1 + 100, x0 - 20:x1 + 20] = (img[y0 - 40:y1 + 100, x0 - 20:x1 + 20] * 0.25 + 12).astype(np.uint8)
     if lm is None or len(lm) < 5:

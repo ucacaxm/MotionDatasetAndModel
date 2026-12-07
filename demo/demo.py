@@ -473,6 +473,7 @@ def main():
     print("Fenêtre ouverte (Q pour quitter).")
     painter, spotter = Painter(), GestureSpotter()
     buf = collections.deque()                         # (temps, landmarks 3D) des dernières secondes
+    shown = collections.deque()                       # idem pour l'affichage : gardé même bras hors de vue
     t_start, frame_i = time.time(), 0
     fps_ema, t_prev = 0.0, time.time()
     show_skel, lefty, fullscreen = True, False, False
@@ -504,7 +505,7 @@ def main():
         pixel_view, show_skel, live, live_probs, attention = 0, True, False, None, None
         countdown_end = record_end = None
         choosing, cache_idx, show_help, show_weights, weights_until = False, 0, False, False, 0.0
-        buf.clear(); spotter.active_since = None
+        buf.clear(); shown.clear(); spotter.active_since = None
 
     def go_step(goal):
         nonlocal stage, step, essai, quiz, result, probs
@@ -685,8 +686,15 @@ def main():
             view = view_seen
         # Corps entier, ou buste seul si le modèle actif est un modèle « haut du corps ».
         body_ok = view == "full" or (view == "upper" and current().body == "upper")
-        if body_ok and res.pose_world_landmarks:
+        # Deux mémoires : `shown` pour afficher le mouvement dès qu'un corps est trouvé (même bras hors de vue),
+        # `buf` pour reconnaître le geste, seulement quand les bras sont vraiment vus.
+        person = bool(res.pose_world_landmarks)
+        if person:
             lm = np.array([[p.x, p.y, p.z] for p in res.pose_world_landmarks[0]], np.float32) * MP_FLIP
+            shown.append((t, lm))
+        while shown and shown[0][0] < t - 2 * WINDOW_S:
+            shown.popleft()
+        if body_ok and person:
             buf.append((t, lm))
         elif not body_ok and countdown_end is None and record_end is None and essai is None:
             # Corps hors champ : MediaPipe "invente" les membres manquants -> on oublie tout.
@@ -712,6 +720,9 @@ def main():
                     save_example(t, record_label)
                     record_label = None
                 classify(t, RECORD_S)
+        elif not body_ok and person:                  # quelqu'un, mais bras ou mains hors de vue
+            if step != 4:                             # étape 4 : écrit en bas, sous le panneau du mouvement
+                message = "Bras ou mains hors de vue : reconnaissance du geste impossible"
         elif not body_ok:
             message = ("Placez-vous face à la caméra : buste et bras visibles" if upper_models
                        else "Reculez : il faut voir tout le corps (bras, hanches, genoux)")
@@ -759,7 +770,9 @@ def main():
             painter.skeleton(frame, pts2d, vis, flipped=False, hidden=hidden_drawn())
 
         if step == 4:
-            draw_movement(frame, painter, window_motion(buf, t, WINDOW_S, lefty), now)
+            draw_movement(frame, painter, window_motion(shown, t, WINDOW_S, lefty), now,
+                          warn="Bras ou mains hors de vue : le geste ne pourrait pas être reconnu"
+                          if person and not body_ok else None)
         dt = now - t_prev; t_prev = now
         fps_ema = 0.9 * fps_ema + 0.1 / max(dt, 1e-3)
         painter.overlay(frame, {
