@@ -361,6 +361,7 @@ class Painter:
                     ("TAB", "modèle suivant"),
                     ("I", "le poids des réseaux : MLP, CNN, CNN vidéo"),
                     ("A", "afficher / masquer les points rouges"),
+                    ("W", "caméra suivante"),
                     ("ESPACE", "compte à rebours 3, 2, 1 puis geste"),
                     ("R", "enregistrer un exemple de geste"),
                     ("T", "fine-tuning avec vos exemples (~5 s), puis 0"),
@@ -373,7 +374,7 @@ class Painter:
                     ("G", "mode gaucher"), ("S", "afficher / masquer le squelette"),
                     ("F", "plein écran"), ("H", "afficher / masquer cette aide"), ("M", "menu des étapes")]
             for i, (k, txt) in enumerate(keys):
-                yy = y + 106 + 28 * i
+                yy = y + 104 + 25 * i
                 d.text((x0, yy), k, font=self.f_key, fill=(255, 210, 90))
                 d.text((x0 + 140, yy), txt, font=self.f_small, fill=(230, 230, 230))
         img[:] = cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR)
@@ -517,12 +518,17 @@ def main():
     print("Chargement de MediaPipe et ouverture de la caméra...")
     landmarker = make_landmarker(args.pose)
 
+    def open_camera(i):
+        c = cv2.VideoCapture(i, cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY)
+        c.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
+        c.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
+        return c
+
+    cam_idx = args.camera
     if args.video:
         cap = cv2.VideoCapture(args.video)
     else:
-        cap = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY)
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
+        cap = open_camera(cam_idx)
     if not cap.isOpened():
         raise SystemExit("Impossible d'ouvrir la caméra / la vidéo.")
     video_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
@@ -933,6 +939,18 @@ def main():
         elif key == ord("e") and step in CARDS:      # fiche suivante ; après la dernière, on ferme
             card = 0 if card is None else (card + 1 if card + 1 < len(CARDS[step]) else None)
             show_help = False
+        elif key == ord("w") and not args.video:     # caméra suivante (0, 1, 2...) qui répond
+            for j in range(1, 5):
+                i = (cam_idx + j) % 5
+                c = open_camera(i)
+                if c.isOpened() and c.read()[0]:
+                    cap.release()
+                    cap, cam_idx = c, i
+                    buf.clear(); shown.clear(); spotter.active_since = None
+                    break
+                c.release()
+            note, note_until = f"Caméra {cam_idx}", now + 2.0
+            print("Caméra", cam_idx)
         elif key == ord("a"):
             show_att = not show_att
             note = ("Points rouges masqués (A pour les revoir)" if not show_att else
