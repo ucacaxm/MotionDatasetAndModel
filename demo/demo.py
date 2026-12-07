@@ -187,8 +187,9 @@ class Painter:
             cv2.circle(img, p, 6, (255, 255, 255), -1, cv2.LINE_AA)
             cv2.circle(img, p, 6, LEFT_BGR if i in LEFT_IDX else RIGHT_BGR if i in RIGHT_IDX else TRUNK_BGR, 2, cv2.LINE_AA)
 
-    def pixels(self, img, cell, numbers_only):
-        """L'image telle que la reçoit un réseau : un tableau de nombres (gris de 0 à 255)."""
+    def pixels(self, img, cell, numbers_only, dim=1.0):
+        """L'image telle que la reçoit un réseau : un tableau de nombres (gris de 0 à 255).
+        dim < 1 : l'image en cases est assombrie (sous-impression) et les nombres écrits en blanc."""
         h, w = img.shape[:2]
         gw, gh = max(1, w // cell), max(1, h // cell)
         gray = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (gw, gh), interpolation=cv2.INTER_AREA)
@@ -196,7 +197,7 @@ class Painter:
             img[:] = 0
         else:
             small = cv2.resize(img, (gw, gh), interpolation=cv2.INTER_AREA)
-            img[:] = cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
+            img[:] = (cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST) * dim).astype(np.uint8)
         scale = cell / 75.0                              # taille du texte proportionnelle à la case
         for gy in range(gh):
             for gx in range(gw):
@@ -204,7 +205,7 @@ class Painter:
                 if numbers_only:                         # le nombre seul, sa luminosité = sa valeur
                     col = (max(60, v),) * 3
                 else:                                    # noir sur clair, blanc sur foncé
-                    col = (0, 0, 0) if v > 128 else (255, 255, 255)
+                    col = (0, 0, 0) if v > 128 and dim >= 1 else (255, 255, 255)
                 x, y = gx * cell + cell // 2, gy * cell + cell // 2
                 (tw, th), _ = cv2.getTextSize(str(v), cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
                 cv2.putText(img, str(v), (x - tw // 2, y + th // 2), cv2.FONT_HERSHEY_SIMPLEX,
@@ -680,8 +681,16 @@ def main():
 
         # Affichage : l'image analysée (en miroir pour la webcam, plus naturel pour se voir).
         if step == 4:                                 # plus d'image : il ne reste que le squelette
-            frame[:] = 18
-        if pixel_view:
+            # Touche X : les nombres viennent de la vraie image, qui reste en sous-impression, assombrie.
+            if pixel_view == 1:
+                painter.pixels(frame, pixel_cell, numbers_only=False, dim=0.45)
+            elif pixel_view == 2:
+                under = (frame * 0.35).astype(np.uint8)
+                painter.pixels(frame, pixel_cell, numbers_only=True)
+                frame[:] = np.maximum(frame, under)
+            else:
+                frame[:] = 18
+        elif pixel_view:
             painter.pixels(frame, pixel_cell, numbers_only=pixel_view == 2)
         elif show_skel and pts2d is not None:
             painter.skeleton(frame, pts2d, vis, flipped=False, hidden=hidden_drawn())
