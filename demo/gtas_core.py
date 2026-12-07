@@ -200,6 +200,19 @@ class Predictor:
         self.arch = ck["arch"]
         self.body = ck.get("body", "full")
         self.path = path
+        self.n_weights = sum(x.numel() for x in self.model.parameters())
+        self.ms = None                                # temps de calcul d'un geste, mesuré par measure()
+
+    def measure(self, n=20):
+        """Temps moyen (ms) pour classer un geste de 2 s : pour comparer les réseaux à l'écran."""
+        import time
+        lm = np.random.default_rng(0).normal(0, 0.3, (60, 33, 3)).astype(np.float32)
+        self(lm)
+        t0 = time.perf_counter()
+        for _ in range(n):
+            self(lm)
+        self.ms = (time.perf_counter() - t0) / n * 1000
+        return self.ms
 
     @torch.no_grad()
     def __call__(self, lm):

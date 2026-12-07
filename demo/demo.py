@@ -137,12 +137,17 @@ def load_models(models_dir):
     return models, upper
 
 
+def fr_int(n):
+    return f"{n:,}".replace(",", " ")
+
+
 def describe(p):
     i = p.info
     perso = f" + {i['perso_clips']} de vos exemples" if i.get("perso_clips") else ""
     body = " (haut du corps)" if p.body == "upper" else ""
-    return (f"{p.arch.upper()}{body}  |  entraîné sur {i.get('players', '?')} joueur(s){perso}  |  "
-            f"{i.get('test_acc', 0):.0%} sur des joueurs inconnus")
+    kind = "CNN 1D" if p.arch == "cnn" else p.arch.upper()
+    return (f"{kind}{body}  |  {fr_int(p.n_weights)} poids  |  {i.get('players', '?')} joueur(s){perso}  |  "
+            f"{i.get('test_acc', 0):.0%} sur des inconnus")
 
 
 # --------------------------------------------------------------------------- #
@@ -211,6 +216,31 @@ class Painter:
                 cv2.putText(img, str(v), (x - tw // 2, y + th // 2), cv2.FONT_HERSHEY_SIMPLEX,
                             scale, col, 1, cv2.LINE_AA)
 
+    def weights_panel(self, d, w, rows):
+        """Barres proportionnelles au nombre de poids : le CNN vidéo écrase les réseaux du squelette."""
+        x0, y = w // 2 - 440, 72
+        d.text((x0, y), "Le poids des réseaux", font=self.f_med, fill=(255, 210, 90))
+        d.text((w // 2 + 440, y + 8), "I : fermer", font=self.f_small, fill=(170, 170, 170), anchor="ra")
+        y += 48
+        big = max(n for _, n, _, _, _ in rows)
+        for name, n, ms, acc, active in rows:
+            col = (255, 210, 90) if active else (230, 230, 230)
+            d.text((x0, y), name, font=self.f_key if active else self.f_small, fill=col)
+            bw = max(4, int(540 * n / big))
+            d.rounded_rectangle((x0 + 360, y + 6, x0 + 360 + bw, y + 22), 4, fill=col)
+            info = f"{fr_int(n)} poids" + (f"  ·  {ms:.1f} ms".replace(".", ",") if ms else "") +                    (f"  ·  {acc:.0%}" if acc else "")
+            if bw > 300:                              # barre longue : le texte dessous
+                d.text((x0 + 360, y + 24), info, font=self.f_small, fill=col)
+            else:
+                d.text((x0 + 360 + bw + 12, y), info, font=self.f_small, fill=col)
+            y += 56
+        for t in ["Même réseau, plus ou moins d'exemples : même nombre de poids, mais pas le même score.",
+                  "Le CNN (1D) fait glisser ses filtres dans le temps. Le MLP ne voit qu'un résumé du geste",
+                  "(moyenne, écart, min, max) : plus léger, mais il ne sait plus dans quel ordre le corps a bougé.",
+                  "Pour le squelette, il faut aussi MediaPipe, qui trouve les 33 points à chaque image."]:
+            d.text((x0, y), t, font=self.f_small, fill=(200, 200, 200))
+            y += 28
+
     def _panel(self, img, box, alpha=0.65):
         x0, y0, x1, y1 = box
         roi = img[y0:y1, x0:x1]
@@ -225,7 +255,9 @@ class Painter:
         if st["probs"] is not None:
             self._panel(img, (w - 360, 70, w - 20, 70 + 40 * len(HEADS) + 20 + (30 if st["live"] else 0)))
         if st["help"]:
-            self._panel(img, (w // 2 - 330, h // 2 - 290, w // 2 + 330, h // 2 + 290), 0.8)
+            self._panel(img, (w // 2 - 330, h // 2 - 305, w // 2 + 330, h // 2 + 305), 0.8)
+        elif st.get("weights"):
+            self._panel(img, (w // 2 - 470, 60, w // 2 + 470, 60 + 200 + 56 * len(st["weights"])), 0.88)
         if st["choose"]:
             self._panel(img, (w // 2 - 260, h // 2 - 150, w // 2 + 260, h // 2 + 180), 0.8)
         if st["perso_counts"] and not st["result"]:
@@ -284,13 +316,16 @@ class Painter:
                        ("  (immobile, ou autre mouvement)" if l == NEUTRAL else ""),
                        font=self.f_small, fill=(230, 230, 230))
             d.text((x0, y + 55 + 38 * 5 + 10), "Échap : annuler", font=self.f_small, fill=(170, 170, 170))
+        if st.get("weights") and not st["help"]:
+            self.weights_panel(d, w, st["weights"])
         if st["help"]:
-            x0, y = w // 2 - 300, h // 2 - 272
+            x0, y = w // 2 - 300, h // 2 - 287
             d.text((x0, y), "Faites un coup droit, un revers, un service ou un smash,", font=self.f_small, fill=(255, 255, 255))
             d.text((x0, y + 30), "puis restez immobile une seconde.", font=self.f_small, fill=(255, 255, 255))
             d.text((x0, y + 60), "Face à la caméra, buste et bras visibles (corps entier si possible).", font=self.f_small, fill=(255, 255, 255))
             keys = [("1 ... %d" % st["n_sizes"], "modèle entraîné avec plus ou moins de joueurs"),
                     ("TAB", "changer de modèle : MLP / CNN"),
+                    ("I", "le poids des réseaux : MLP, CNN, CNN vidéo"),
                     ("ESPACE", "compte à rebours 3, 2, 1 puis geste"),
                     ("R", "enregistrer un exemple de geste"),
                     ("T", "entraîner avec vos exemples, puis 0 : ce modèle"),
@@ -400,6 +435,10 @@ def main():
     arch = args.arch if args.arch in (models or upper_models) else next(iter(models or upper_models))
     sizes = sorted({n for g in (models, upper_models) for m in g.values() for n in m})   # touches 1..9
     n_players = sizes[-1]                                    # par défaut : le plus de données
+    for g in (models, upper_models):                         # temps de calcul, pour la touche I
+        for m in g.values():
+            for p in m.values():
+                p.measure()
 
     perso_path = os.path.join(args.models, "perso_mlp.pt")
     perso_model = Predictor(perso_path) if os.path.exists(perso_path) else None
@@ -438,6 +477,7 @@ def main():
     fps_ema, t_prev = 0.0, time.time()
     show_skel, lefty, fullscreen = True, False, False
     show_help, help_until = False, None
+    show_weights, weights_until = False, 0.0         # touche I (et quelques secondes après TAB)
     probs, result, result_until = None, None, 0.0
     live, live_probs, last_live = False, None, 0.0   # mode continu (touche C)
     cache_idx = 0                                    # partie du corps cachée au modèle (touche K)
@@ -478,6 +518,19 @@ def main():
         grid = models or upper_models
         m = grid.get(arch) or next(iter(grid.values()))
         return m.get(n_players) or m[min(m, key=lambda n: abs(n - n_players))]
+
+    def weights_rows():
+        """Lignes du panneau « le poids des réseaux » : CNN vidéo, puis chaque réseau du squelette."""
+        cur = current()
+        grid = upper_models if cur.body == "upper" and upper_models else models or upper_models
+        body = " (haut du corps)" if grid is upper_models else ""
+        rows = [("CNN 3D sur la vidéo (étape 2)", VideoCNN.n_weights, VideoCNN.ms, None, False)]
+        for a in sorted(grid):                        # cnn puis mlp
+            for n, p in sorted(grid[a].items()):
+                kind = "CNN 1D" if a == "cnn" else a.upper()
+                rows.append((f"{kind}, {n} joueur{'s' if n > 1 else ''}{body}", p.n_weights, p.ms,
+                             p.info.get("test_acc"), cur is p))
+        return rows
 
     def hidden_drawn():
         """Articulations cachées, dans l'image affichée (en mode gaucher, le modèle voit le miroir)."""
@@ -708,7 +761,8 @@ def main():
             "perso_counts": perso_counts if any(perso_counts.values()) else None,
             "fps": fps_ema, "lefty": lefty, "result": result, "live": live,
             "probs": probs if result else (live_probs if live else None),
-            "countdown": countdown, "message": message})
+            "countdown": countdown, "message": message,
+            "weights": weights_rows() if show_weights or now < weights_until else None})
         if step == 5 and attention is not None:      # après les fonds de l'overlay, pour rester lisible
             draw_attention(frame, painter, attention, now)
         cv2.imshow(win, frame)
@@ -733,7 +787,10 @@ def main():
         elif key == 9:                                # TAB
             others = sorted(set(models) | set(upper_models))
             arch, use_perso = others[(others.index(arch) + 1) % len(others)], False
+            weights_until = now + 6.0                 # la comparaison des poids, le temps d'en parler
             print("Modèle :", describe(current()))
+        elif key == ord("i"):
+            show_weights, weights_until = not show_weights, 0.0
         elif key == ord("r") and countdown_end is None and record_end is None:
             choosing, show_help = True, False
         elif key == ord("t") and training["progress"] is None:

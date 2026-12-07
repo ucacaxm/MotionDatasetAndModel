@@ -451,6 +451,8 @@ class VideoStrip:
 # --------------------------------------------------------------------------- #
 class VideoCNN:
     _model, _cats = None, None
+    n_weights = 33_371_472                           # R3D-18 (recompté au chargement)
+    ms = None                                        # temps pour un extrait de 16 images, mesuré par benchmark()
     MEAN = np.array([0.43216, 0.394666, 0.37645], np.float32)
     STD = np.array([0.22803, 0.22145, 0.216989], np.float32)
 
@@ -469,8 +471,23 @@ class VideoCNN:
     def preload(cls):
         try:
             cls.load()
+            cls.benchmark()
         except Exception as e:
             print("CNN vidéo (étape 2) indisponible :", e)
+
+    @classmethod
+    def benchmark(cls):
+        """Nombre de poids et temps d'un extrait : pour la comparaison avec les réseaux du squelette."""
+        import torch
+        model = cls.load()
+        cls.n_weights = sum(x.numel() for x in model.parameters())
+        x = torch.zeros(1, 3, 16, 112, 112)
+        with torch.no_grad():
+            model(x)
+            t0 = time.perf_counter()
+            for _ in range(2):
+                model(x)
+        cls.ms = (time.perf_counter() - t0) / 2 * 1000
 
     @classmethod
     def analyze(cls, frames_bgr):
