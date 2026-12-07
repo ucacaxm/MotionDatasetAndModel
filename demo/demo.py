@@ -35,6 +35,7 @@ import argparse
 import collections
 import glob
 import os
+import shutil
 import threading
 import time
 import urllib.request
@@ -218,19 +219,16 @@ class Painter:
 
     def choices_bar(self, d, w, y, labels):
         """Ligne des modèles : touche, nom ; le modèle en cours encadré en jaune ; TAB : suivant."""
-        x = 20
-        d.text((x, y), "Modèle :", font=self.f_small, fill=(170, 170, 170), anchor="lm")
-        x += 100
+        x = 28
         for k, (name, active) in enumerate(labels):
-            key = "0" if name.startswith("vos exemples") else str(k + 1)
-            text = f"{key}  {name.replace(' (0)', '')}"
+            key = "0" if name == "perso" else str(k + 1)
+            text = f"{key}  {name}"
             tw = d.textlength(text, font=self.f_key if active else self.f_small)
             if active:
                 d.rounded_rectangle((x - 8, y - 17, x + tw + 8, y + 17), 6, outline=(255, 210, 90), width=2)
             d.text((x, y), text, font=self.f_key if active else self.f_small,
                    fill=(255, 210, 90) if active else (230, 230, 230), anchor="lm")
-            x += tw + 34
-        d.text((w - 20, y), "TAB : suivant", font=self.f_key, fill=(255, 210, 90), anchor="rm")
+            x += tw + 24
 
     def weights_panel(self, d, w, rows):
         """Barres proportionnelles au nombre de poids : le CNN vidéo écrase les réseaux du squelette."""
@@ -271,7 +269,7 @@ class Painter:
         if st["probs"] is not None and not st.get("weights"):
             self._panel(img, (w - 360, 70, w - 20, 70 + 40 * len(HEADS) + 20 + (30 if st["live"] else 0)))
         if st["help"]:
-            self._panel(img, (w // 2 - 330, h // 2 - 305, w // 2 + 330, h // 2 + 305), 0.8)
+            self._panel(img, (w // 2 - 330, h // 2 - 322, w // 2 + 330, h // 2 + 322), 0.8)
         elif st.get("weights"):
             self._panel(img, (w // 2 - 470, 60, w // 2 + 470, 60 + 200 + 56 * len(st["weights"])), 0.88)
         if st["choose"]:
@@ -287,7 +285,7 @@ class Painter:
         d.text((20, 12), st["model_desc"], font=self.f_small, fill=(255, 255, 255))
         tags = ([f"CACHE : {st['cache']}"] if st["cache"] else []) + \
                (["GAUCHER"] if st["lefty"] else []) + (["CONTINU"] if st["live"] else []) + \
-               [f"{st['fps']:.0f} img/s", "H : aide"]
+               [f"{st['fps']:.0f} img/s"] + (["TAB : modèle suivant"] if st.get("choices") else []) + ["H : aide"]
         d.text((w - 20, 12), "    ".join(tags), font=self.f_small, fill=(190, 190, 190), anchor="ra")
 
         # Résultat + confiance du modèle pour ce geste.
@@ -340,7 +338,7 @@ class Painter:
         if st.get("weights") and not st["help"]:
             self.weights_panel(d, w, st["weights"])
         if st["help"]:
-            x0, y = w // 2 - 300, h // 2 - 287
+            x0, y = w // 2 - 300, h // 2 - 304
             d.text((x0, y), "Faites un coup droit, un revers, un service ou un smash,", font=self.f_small, fill=(255, 255, 255))
             d.text((x0, y + 30), "puis restez immobile une seconde.", font=self.f_small, fill=(255, 255, 255))
             d.text((x0, y + 60), "Face à la caméra, buste et bras visibles (corps entier si possible).", font=self.f_small, fill=(255, 255, 255))
@@ -350,6 +348,7 @@ class Painter:
                     ("ESPACE", "compte à rebours 3, 2, 1 puis geste"),
                     ("R", "enregistrer un exemple de geste"),
                     ("T", "entraîner avec vos exemples, puis 0 : ce modèle"),
+                    ("D D", "supprimer le modèle perso et vos exemples"),
                     ("C", "mode continu : confiance du modèle en direct"),
                     ("X", "l'image vue par l'ordinateur : des nombres"),
                     ("K", "cacher une partie du corps au modèle"),
@@ -388,6 +387,14 @@ class GestureSpotter:
             self.active_since = None
             return done
         return False
+
+
+def window_closed(win):
+    """Fenêtre fermée par sa croix ? OpenCV 4 renvoie -1, OpenCV 5 lève une erreur : on accepte les deux."""
+    try:
+        return cv2.getWindowProperty(win, cv2.WND_PROP_AUTOSIZE) < 0
+    except cv2.error:
+        return True
 
 
 def visible_view(landmarks2d):
@@ -572,7 +579,7 @@ def main():
         labels = [(f"{'CNN 1D' if a == 'cnn' else a.upper()} · {n} joueur{'s' if n > 1 else ''}",
                    not use_perso and (a, n) == (arch, n_players)) for a, n in choices]
         if perso_model is not None:
-            labels.append(("vos exemples (0)", use_perso))
+            labels.append(("perso", use_perso))
         return labels
 
     def weights_rows():
@@ -594,6 +601,22 @@ def main():
     countdown_end = record_end = None
     choosing, record_label = False, None             # enregistrement d'un exemple (touche R)
     perso_counts = train.count_perso()
+    delete_armed_until = 0.0                         # touche D : il faut appuyer deux fois
+    note, note_until = None, 0.0                     # court message à l'écran (suppression...)
+
+    def trash_perso():
+        """Modèle perso et exemples déplacés dans data/corbeille/<date> : récupérables, pas effacés."""
+        nonlocal perso_model, use_perso, perso_counts
+        moved = [p for p in (perso_path, train.PERSO_DIR) if os.path.exists(p)]
+        if not moved:
+            return "Pas de modèle perso ni d'exemples à supprimer"
+        bin_dir = os.path.join(HERE, "data", "corbeille", time.strftime("%Y%m%d_%H%M%S"))
+        os.makedirs(bin_dir, exist_ok=True)
+        for p in moved:
+            shutil.move(p, os.path.join(bin_dir, os.path.basename(p)))
+        perso_model, use_perso, perso_counts = None, False, train.count_perso()
+        print("Modèle perso et exemples déplacés dans", bin_dir)
+        return "Modèle perso et exemples supprimés (copie dans data/corbeille)"
     training = {"progress": None, "model": None, "error": None}   # entraînement en arrière-plan
 
     def train_in_background(body):
@@ -678,7 +701,7 @@ def main():
                     explainer, stage = Explainer(painter, stage.photo), None
                 else:
                     go_step(goal)
-            if frame_i > 30 and cv2.getWindowProperty(win, cv2.WND_PROP_AUTOSIZE) < 0:
+            if frame_i > 30 and window_closed(win):
                 break
             continue
 
@@ -693,7 +716,7 @@ def main():
                 explainer = None
                 if step == 3:
                     go_menu()
-            if frame_i > 30 and cv2.getWindowProperty(win, cv2.WND_PROP_AUTOSIZE) < 0:
+            if frame_i > 30 and window_closed(win):
                 break
             continue
 
@@ -707,7 +730,7 @@ def main():
                 quiz = None
                 if step == 6:
                     go_menu()
-            if frame_i > 30 and cv2.getWindowProperty(win, cv2.WND_PROP_AUTOSIZE) < 0:
+            if frame_i > 30 and window_closed(win):
                 break
             continue
 
@@ -824,10 +847,12 @@ def main():
                           unseen=window_unseen(shown, t, WINDOW_S, lefty))
         dt = now - t_prev; t_prev = now
         fps_ema = 0.9 * fps_ema + 0.1 / max(dt, 1e-3)
+        if now < note_until:                          # prioritaire : réponse directe à une touche
+            message = note
         painter.overlay(frame, {
             "model_desc": ("4. Le squelette seul : 33 points, et rien d'autre" if step == 4 else
                            "Banc d'essai" if essai is not None else
-                           f"{step}. " + describe(current()) if step else describe(current())), "n_sizes": len(choices),
+                           describe(current())), "n_sizes": len(choices),
             "help": show_help, "choose": choosing, "training": training["progress"],
             "cache": CACHES[cache_idx][0] if cache_idx else None,
             "perso_counts": perso_counts if any(perso_counts.values()) else None,
@@ -861,6 +886,12 @@ def main():
             i = -1 if use_perso or (arch, n_players) not in choices else choices.index((arch, n_players))
             (arch, n_players), use_perso = choices[(i + 1) % len(choices)], False
             print("Modèle :", describe(current()))
+        elif key == ord("d") and training["progress"] is None:
+            if now < delete_armed_until:
+                note, note_until, delete_armed_until = trash_perso(), now + 4.0, 0.0
+            else:
+                delete_armed_until = now + 3.0
+                note, note_until = "Appuyez encore sur D pour supprimer le modèle perso et vos exemples", now + 3.0
         elif key == ord("i"):
             show_weights, weights_until = not show_weights, 0.0
         elif key == ord("r") and countdown_end is None and record_end is None:
@@ -902,7 +933,7 @@ def main():
             fullscreen = not fullscreen
             cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN,
                                   cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL)
-        if frame_i > 30 and cv2.getWindowProperty(win, cv2.WND_PROP_AUTOSIZE) < 0:
+        if frame_i > 30 and window_closed(win):
             print("Arrêt : fenêtre fermée")
             break
 
