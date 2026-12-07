@@ -24,7 +24,7 @@ import torch.nn as nn
 from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader, Dataset
 
-from gtas_core import (HEADS, MODELS, NEUTRAL, RAW_LABELS, TARGET_FPS, aug_yaw, clean_clip, features,
+from gtas_core import (ALL_HEADS, EXTRA_HEADS, HEADS, MODELS, NEUTRAL, RAW_LABELS, TARGET_FPS, aug_yaw, clean_clip, features,
                        raw_to_heads, save_checkpoint)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -40,7 +40,7 @@ def default_data_dir():
     return DATA_DIR
 MODELS_DIR = os.path.join(HERE, "models")
 PERSO_DIR = os.path.join(HERE, "data", "perso")   # exemples enregistrés avec la démo (touche R)
-PERSO_LABELS = HEADS + [NEUTRAL]                  # neutre = aucun geste de tennis (0, 0, 0)
+PERSO_LABELS = HEADS + EXTRA_HEADS + [NEUTRAL]    # neutre = aucun geste (que des 0) ; victoire : perso seulement
 NEUTRAL_MIN_S = 0.8      # durée minimale d'attente (avant/après le geste) pour faire un exemple neutre
 NEUTRAL_SPEED = 1.2      # vitesse des poignets (tailles de torse / s) sous laquelle on est « au calme »
 PERSO_SHARE = 0.2                                 # part minimale des exemples perso dans l'entraînement
@@ -127,7 +127,7 @@ def load_dataset(data_dir):
 
 
 def load_perso(perso_dir=PERSO_DIR):
-    """Exemples enregistrés avec la démo : data/perso/<geste>/*.npz -> clips, Y."""
+    """Exemples enregistrés avec la démo : data/perso/<geste>/*.npz -> clips, Y (colonnes ALL_HEADS)."""
     clips, Y = [], []
     for label in PERSO_LABELS:
         folders = [label] + (["autre"] if label == NEUTRAL else [])     # "autre" = ancien nom
@@ -135,8 +135,8 @@ def load_perso(perso_dir=PERSO_DIR):
             lm = np.load(path)["world_landmarks"]       # déjà à TARGET_FPS, repère Y up
             if len(lm) >= 10:
                 clips.append(lm.astype(np.float32))
-                Y.append([float(label == h) for h in HEADS])
-    return clips, np.array(Y, np.float32).reshape(-1, len(HEADS))
+                Y.append([float(label == h) for h in ALL_HEADS])
+    return clips, np.array(Y, np.float32).reshape(-1, len(ALL_HEADS))
 
 
 def count_perso(perso_dir=PERSO_DIR):
@@ -183,9 +183,9 @@ def collate(batch):
 # Entraînement / évaluation
 # --------------------------------------------------------------------------- #
 def to_class(probs, threshold=0.5):
-    """Probabilités (N, 3) -> classe 0..2, ou 3 = neutre si aucune sortie ne dépasse le seuil."""
+    """Probabilités (N, K) -> classe 0..K-1, ou K = neutre si aucune sortie ne dépasse le seuil."""
     probs = np.asarray(probs)
-    return np.where(probs.max(1) >= threshold, probs.argmax(1), len(HEADS))
+    return np.where(probs.max(1) >= threshold, probs.argmax(1), probs.shape[1])
 
 
 @torch.no_grad()
@@ -200,6 +200,64 @@ def evaluate(model, loader, device):
     return good / max(total, 1)
 
 
+def finetune(base_path, perso, out, steps=200, lr=1e-3, replay=800, batch=64, seed=0, progress=None):
+    """Fine-tuning : on part d'un modèle déjà entraîné (base_path) au lieu de repartir de zéro.
+    Un geste hors THETIS (victoire) avec des exemples ajoute un neurone de sortie, les autres poids sont
+    gardés. Quelques centaines de pas sur les exemples perso, mélangés à des clips THETIS rejoués pour
+    que le modèle n'oublie pas le tennis. La normalisation (mean, std) du modèle de départ est gardée."""
+    torch.manual_seed(seed); np.random.seed(seed)
+    ck = torch.load(base_path, map_location="cpu", weights_only=False)
+    arch, hidden, body, mean, std = ck["arch"], ck["hidden"], ck.get("body", "full"), ck["mean"], ck["std"]
+    base_heads = list(ck["heads"])
+    clips, Y, players = load_dataset(default_data_dir())
+    extra = [h for h in EXTRA_HEADS if perso[1][:, ALL_HEADS.index(h)].any()]
+    heads = base_heads + [h for h in extra if h not in base_heads]
+    perso_Y = perso[1][:, [ALL_HEADS.index(h) for h in heads]]
+    Y = np.concatenate([Y, np.zeros((len(Y), len(heads) - Y.shape[1]), np.float32)], 1)
+
+    model = MODELS[arch](len(mean), hidden, len(heads))
+    state = dict(ck["state"])
+    w_key, b_key = list(state)[-2:]                  # la dernière couche : une ligne par sortie
+    new = model.state_dict()
+    new[w_key][:len(base_heads)], new[b_key][:len(base_heads)] = state[w_key], state[b_key]
+    new[b_key][len(base_heads):] = -3.0              # le nouveau neurone part de « non » (proba ~5 %)
+    state[w_key], state[b_key] = new[w_key], new[b_key]
+    model.load_state_dict(state)
+
+    train_p, test_p = split_players(players)
+    tr = [i for i, p in enumerate(players) if p in set(train_p)]
+    te = [i for i, p in enumerate(players) if p in set(test_p)]
+    rng = np.random.default_rng(seed)
+    start = len(clips)
+    all_clips, all_Y = list(clips) + list(perso[0]), np.concatenate([Y, perso_Y])
+    n_perso = len(perso[0])
+    replay_idx = list(rng.choice(tr, min(replay, len(tr)), replace=False))
+    reps = max(1, int(np.ceil(0.5 * len(replay_idx) / max(n_perso, 1))))     # moitié perso, moitié THETIS
+    idx = replay_idx + list(range(start, start + n_perso)) * reps
+    loader = DataLoader(ClipDataset(all_clips, all_Y, idx, mean, std, True, body),
+                        batch_size=batch, shuffle=True, collate_fn=collate, drop_last=True)
+    test_loader = DataLoader(ClipDataset(all_clips, all_Y, te, mean, std, False, body), batch_size=256, collate_fn=collate)
+    pos = all_Y[idx].sum(0)
+    criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor((len(idx) - pos) / np.maximum(pos, 1), dtype=torch.float32))
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-3)
+    step = 0
+    while step < steps:
+        model.train()
+        for x, L, t in loader:
+            loss = criterion(model(x, L), t)
+            opt.zero_grad(set_to_none=True); loss.backward(); opt.step()
+            step += 1
+            if progress:
+                progress(step / steps)
+            if step >= steps:
+                break
+    acc = evaluate(model, test_loader, "cpu")
+    info = dict(ck.get("info", {}))
+    info.update({"test_acc": acc, "perso_clips": n_perso, "finetuned_from": os.path.basename(base_path)})
+    save_checkpoint(out, model, arch, hidden, mean, std, info, body, heads)
+    return acc
+
+
 def train_one(clips, Y, players, arch="mlp", n_players=None, epochs=60, hidden=128,
               lr=2e-3, batch=64, seed=0, device="cpu", out=None, verbose=True,
               perso=None, progress=None, body="full"):
@@ -210,8 +268,14 @@ def train_one(clips, Y, players, arch="mlp", n_players=None, epochs=60, hidden=1
     train_p = train_p[:n_players] if n_players is not None else train_p
     tr_idx = [i for i, p in enumerate(players) if p in set(train_p)]
     te_idx = [i for i, p in enumerate(players) if p in set(test_p)]
-    n_perso = 0
+    n_perso, heads = 0, list(HEADS)
     if perso is not None and len(perso[0]):
+        # Un geste hors THETIS (victoire) avec des exemples : une sortie de plus, à 0 pour tous les clips THETIS.
+        extra = [h for h in EXTRA_HEADS if perso[1][:, ALL_HEADS.index(h)].any()]
+        heads = list(HEADS) + extra
+        cols = [ALL_HEADS.index(h) for h in heads]
+        perso = (perso[0], perso[1][:, cols])
+        Y = np.concatenate([Y, np.zeros((len(Y), len(extra)), np.float32)], 1)
         # Exemples perso ajoutés en fin de liste, et répétés pour peser au moins PERSO_SHARE.
         n_perso = len(perso[0])
         start = len(clips)
@@ -227,7 +291,7 @@ def train_one(clips, Y, players, arch="mlp", n_players=None, epochs=60, hidden=1
     test_loader = DataLoader(ClipDataset(clips, Y, te_idx, mean, std, False, body),
                              batch_size=256, collate_fn=collate)
 
-    model = MODELS[arch](allf.shape[1], hidden, len(HEADS)).to(device)
+    model = MODELS[arch](allf.shape[1], hidden, len(heads)).to(device)
     pos = Y[tr_idx].sum(0)
     pos_weight = torch.tensor((len(tr_idx) - pos) / np.maximum(pos, 1), dtype=torch.float32, device=device)
     criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
@@ -258,7 +322,7 @@ def train_one(clips, Y, players, arch="mlp", n_players=None, epochs=60, hidden=1
         print(f"-> {arch.upper()} {body} | {len(train_p)} joueurs ({len(tr_idx)} clips) | "
               f"précision test {acc:.1%} ({len(te_idx)} clips, {len(test_p)} joueurs jamais vus) | {time.time() - t0:.0f}s")
     if out:
-        save_checkpoint(out, model.cpu(), arch, hidden, mean, std, info, body)
+        save_checkpoint(out, model.cpu(), arch, hidden, mean, std, info, body, heads)
     return acc
 
 

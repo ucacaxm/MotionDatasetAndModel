@@ -16,7 +16,11 @@ from scipy.ndimage import gaussian_filter1d
 
 # 3 sorties indépendantes (sigmoïdes). Aucune sortie > 50 % = « neutre / ne sais pas ».
 HEADS = ["forehand", "backhand", "overhead"]
-HEADS_FR = {"forehand": "COUP DROIT", "backhand": "REVERS", "overhead": "SERVICE / SMASH"}
+# Geste absent de THETIS, appris seulement à partir des exemples enregistrés (touche R) : le modèle
+# perso a alors une sortie de plus. Les modèles de la grille gardent les 3 gestes de tennis.
+EXTRA_HEADS = ["victory"]
+ALL_HEADS = HEADS + EXTRA_HEADS
+HEADS_FR = {"forehand": "COUP DROIT", "backhand": "REVERS", "overhead": "SERVICE / SMASH", "victory": "VICTOIRE !"}
 NEUTRAL = "neutre"
 NEUTRAL_FR = "NEUTRE / NE SAIS PAS"
 # Colonnes du labels.csv THETIS -> nos sorties (service et smash fusionnés : trop proches sans balle).
@@ -180,10 +184,10 @@ MODELS = {"mlp": MLPClassifier, "cnn": CNNClassifier}
 # --------------------------------------------------------------------------- #
 # Sauvegarde / chargement d'un modèle entraîné
 # --------------------------------------------------------------------------- #
-def save_checkpoint(path, model, arch, hidden, mean, std, info, body="full"):
+def save_checkpoint(path, model, arch, hidden, mean, std, info, body="full", heads=None):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     torch.save({"arch": arch, "hidden": hidden, "body": body, "state": model.state_dict(),
-                "mean": mean, "std": std, "heads": HEADS, "fps": TARGET_FPS,
+                "mean": mean, "std": std, "heads": list(heads or HEADS), "fps": TARGET_FPS,
                 "info": info}, path)
 
 

@@ -786,7 +786,7 @@ class Essai:
         else:
             probs = model(lm)
             k = int(np.argmax(probs))
-            said = HEADS[k] if probs[k] >= 0.5 else NEUTRAL
+            said = model.heads[k] if probs[k] >= 0.5 else NEUTRAL
             self.good += said == label
             self.last = ("OK" if said == label else f"raté : le modèle a dit {PROMPTS[said]}")
             np.savez(os.path.join(self.folder, f"{self.i:02d}_{label}.npz"), world_landmarks=lm, fps=TARGET_FPS,

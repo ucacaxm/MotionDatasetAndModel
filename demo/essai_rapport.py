@@ -27,7 +27,7 @@ def main():
         for tag, fn in (("", lambda x: x), (" (miroir)", mirror)):
             conf = np.zeros((4, 4), int)
             for d, t in zip(items, truth):
-                p = m(fn(d["world_landmarks"].astype(np.float32)))
+                p = m(fn(d["world_landmarks"].astype(np.float32)))[:len(HEADS)]   # victoire (perso) : hors tennis
                 conf[t, int(p.argmax()) if p.max() >= 0.5 else 3] += 1
             print(f"\n{os.path.basename(path)}{tag} : {np.trace(conf) / max(conf.sum(), 1):.0%}")
             print("  " + "vrai\\dit".ljust(10) + "".join(n[:8].rjust(10) for n in NAMES))

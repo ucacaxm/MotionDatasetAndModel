@@ -78,12 +78,12 @@ ARM_JOINTS = [13, 14, 15, 16]             # coudes, poignets : souvent cachés p
 DRAW_VISIBILITY = 0.3
 OTHER_LABEL = (NEUTRAL_FR, (200, 200, 200))
 LABEL_FR = {**HEADS_FR, NEUTRAL: "NEUTRE"}
-PERSO_EPOCHS = 30
 LIVE_PERIOD_S = 0.2      # mode continu : on reclasse la fenêtre glissante toutes les 0,2 s
 UPPER_JOINTS_2D = [11, 12]                # mode haut du corps : épaules vues, bras dans l'image
 
 # Couleurs (BGR pour OpenCV, RGB pour PIL)
-GESTURE_RGB = {"forehand": (42, 120, 214), "backhand": (235, 104, 52), "overhead": (27, 175, 122)}
+GESTURE_RGB = {"forehand": (42, 120, 214), "backhand": (235, 104, 52), "overhead": (27, 175, 122),
+               "victory": (235, 190, 40)}
 LEFT_BGR, RIGHT_BGR, TRUNK_BGR = (214, 120, 42), (52, 104, 235), (230, 230, 230)
 HIDDEN_BGR = (70, 70, 70)
 
@@ -267,7 +267,7 @@ class Painter:
         if st["result"]:
             self._panel(img, (0, h - 170, w, h))
         if st["probs"] is not None and not st.get("weights"):
-            self._panel(img, (w - 360, 70, w - 20, 70 + 40 * len(HEADS) + 20 + (30 if st["live"] else 0)))
+            self._panel(img, (w - 360, 70, w - 20, 70 + 40 * len(st["heads"]) + 20 + (30 if st["live"] else 0)))
         if st["help"]:
             self._panel(img, (w // 2 - 330, h // 2 - 322, w // 2 + 330, h // 2 + 322), 0.8)
         elif st.get("weights"):
@@ -297,7 +297,8 @@ class Painter:
             if st["live"]:
                 d.text((x0, y0), "EN DIRECT", font=self.f_key, fill=(255, 90, 90))
                 y0 += 30
-            for k, head in enumerate(HEADS):
+            # Les sorties du modèle qui a répondu (victoire : modèle perso seulement).
+            for k, head in enumerate(st["heads"][:len(st["probs"])]):
                 y, p = y0 + 40 * k, float(st["probs"][k])
                 d.text((x0, y), HEADS_FR[head], font=self.f_small, fill=(255, 255, 255))
                 d.rounded_rectangle((x0 + 195, y + 8, x0 + 265, y + 22), 4, fill=(70, 70, 70))
@@ -318,11 +319,11 @@ class Painter:
         if st["perso_counts"] and not st["result"]:
             txt = "Vos exemples :  " + "   ".join(f"{LABEL_FR[l]} {n}" for l, n in st["perso_counts"].items())
             d.text((20, h - 38), txt, font=self.f_small, fill=(230, 230, 230))
-            d.text((w - 20, h - 38), "R : enregistrer    T : entraîner", font=self.f_small,
+            d.text((w - 20, h - 38), "R : enregistrer    T : fine-tuning", font=self.f_small,
                    fill=(255, 210, 90), anchor="ra")
         if st["training"] is not None:
             bw = 400; x0, y0 = w // 2 - bw // 2, 130
-            d.text((w // 2, y0 - 10), f"Entraînement en cours... {st['training']:.0%}", font=self.f_med,
+            d.text((w // 2, y0 - 10), f"Fine-tuning en cours... {st['training']:.0%}", font=self.f_med,
                    fill=(255, 255, 255), anchor="mb", stroke_width=3, stroke_fill=(0, 0, 0))
             d.rounded_rectangle((x0, y0, x0 + bw, y0 + 18), 5, fill=(70, 70, 70))
             d.rounded_rectangle((x0, y0, x0 + max(10, int(bw * st["training"])), y0 + 18), 5, fill=(255, 210, 90))
@@ -332,9 +333,10 @@ class Painter:
             for i, l in enumerate(train.PERSO_LABELS):
                 d.text((x0, y + 55 + 38 * i), str(i + 1), font=self.f_key, fill=(255, 210, 90))
                 d.text((x0 + 50, y + 55 + 38 * i), LABEL_FR[l].capitalize() +
-                       ("  (immobile, ou autre mouvement)" if l == NEUTRAL else ""),
+                       ("  (immobile, ou autre mouvement)" if l == NEUTRAL else
+                        "  (les deux bras levés)" if l == "victory" else ""),
                        font=self.f_small, fill=(230, 230, 230))
-            d.text((x0, y + 55 + 38 * 5 + 10), "Échap : annuler", font=self.f_small, fill=(170, 170, 170))
+            d.text((x0, y + 55 + 38 * len(train.PERSO_LABELS) + 10), "Échap : annuler", font=self.f_small, fill=(170, 170, 170))
         if st.get("weights") and not st["help"]:
             self.weights_panel(d, w, st["weights"])
         if st["help"]:
@@ -347,7 +349,7 @@ class Painter:
                     ("I", "le poids des réseaux : MLP, CNN, CNN vidéo"),
                     ("ESPACE", "compte à rebours 3, 2, 1 puis geste"),
                     ("R", "enregistrer un exemple de geste"),
-                    ("T", "entraîner avec vos exemples, puis 0 : ce modèle"),
+                    ("T", "fine-tuning avec vos exemples (~5 s), puis 0"),
                     ("D D", "supprimer le modèle perso et vos exemples"),
                     ("C", "mode continu : confiance du modèle en direct"),
                     ("X", "l'image vue par l'ordinateur : des nombres"),
@@ -623,11 +625,13 @@ def main():
         try:
             import torch
             torch.set_num_threads(max(1, (os.cpu_count() or 2) // 2))   # laisser du CPU à MediaPipe
-            clips, Y, players = train.load_dataset(train.default_data_dir())
-            perso = train.load_perso()
-            train.train_one(clips, Y, players, "mlp", epochs=PERSO_EPOCHS, perso=perso, out=perso_path,
-                            verbose=False, progress=lambda f: training.update(progress=f), body=body)
+            # Fine-tuning du MLP 45 joueurs (corps entier ou haut du corps) : ~5 s au lieu de ~1 min
+            # pour un réentraînement complet. Victoire enregistrée : un neurone de sortie en plus.
+            grid = upper_models if body == "upper" and upper_models.get("mlp") else models
+            base = grid["mlp"][max(grid["mlp"])].path
+            train.finetune(base, train.load_perso(), perso_path, progress=lambda f: training.update(progress=f))
             training["model"] = Predictor(perso_path)
+            print("Fine-tuning fini, à partir de", os.path.basename(base))
         except Exception as e:                       # affiché dans le terminal, la démo continue
             training["error"] = e
         training["progress"] = None
@@ -652,7 +656,8 @@ def main():
         p_new = current()(apply_cache(lm, CACHES[cache_idx][1]))
         k = int(np.argmax(p_new))
         recognized = p_new[k] >= MIN_CONF
-        label = (HEADS_FR[HEADS[k]], GESTURE_RGB[HEADS[k]]) if recognized else OTHER_LABEL
+        heads = current().heads
+        label = (HEADS_FR[heads[k]], GESTURE_RGB[heads[k]]) if recognized else OTHER_LABEL
         # Toujours une réponse à l'écran, mais le retour du bras après un geste reconnu
         # (« ne sais pas ») ne doit pas effacer ce geste pendant qu'il est affiché.
         if recognized or result is None or time.time() >= result_until:
@@ -661,7 +666,7 @@ def main():
             if recognized and step == 5:
                 masked = apply_cache(lm, CACHES[cache_idx][1])
                 attention = make_attention(masked, current().attention(masked, k), label)
-        print(f"{label[0]:20s} " + "  ".join(f"{h}={p:.2f}" for h, p in zip(HEADS, p_new))
+        print(f"{label[0]:20s} " + "  ".join(f"{h}={p:.2f}" for h, p in zip(heads, p_new))
               + f"   ({fps_ema:.0f} img/s, {len(lm)} images)")
         # Sauvegarde pour analyse (fenêtre classée + buffer brut avec ses temps).
         os.makedirs(CAPTURE_DIR, exist_ok=True)
@@ -858,7 +863,7 @@ def main():
             "perso_counts": perso_counts if any(perso_counts.values()) else None,
             "fps": fps_ema, "lefty": lefty, "result": result, "live": live,
             "probs": probs if result else (live_probs if live else None),
-            "countdown": countdown, "message": message,
+            "countdown": countdown, "message": message, "heads": current().heads,
             "weights": weights_rows() if show_weights or now < weights_until else None,
             "choices": choice_labels() if step in (5, None) and essai is None else None})
         if step == 5 and attention is not None:      # après les fonds de l'overlay, pour rester lisible
