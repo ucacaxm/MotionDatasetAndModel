@@ -273,7 +273,7 @@ class Painter:
         elif st.get("weights"):
             self._panel(img, (w // 2 - 470, 60, w // 2 + 470, 60 + 200 + 56 * len(st["weights"])), 0.88)
         if st["choose"]:
-            self._panel(img, (w // 2 - 260, h // 2 - 150, w // 2 + 260, h // 2 + 215), 0.8)
+            self._panel(img, (w // 2 - 260, h // 2 - 150, w // 2 + 340, h // 2 + 215), 0.8)
         if st["perso_counts"] and not st["result"]:
             self._panel(img, (0, h - 50, w, h))
         if st.get("choices") and not st["result"]:
@@ -342,6 +342,10 @@ class Painter:
                        ("  (immobile, ou autre mouvement)" if l == NEUTRAL else
                         "  (un geste à vous, inventé)" if l == "victory" else ""),
                        font=self.f_small, fill=(230, 230, 230))
+                n = st["counts"].get(l, 0)
+                if n:                                 # exemples déjà enregistrés pour ce geste
+                    d.text((w // 2 + 320, y + 55 + 38 * i), f"{n} déjà", font=self.f_small,
+                           fill=(255, 210, 90), anchor="ra")
             d.text((x0, y + 55 + 38 * len(train.PERSO_LABELS) + 10), "Puis 3, 2, 1 : vous avez 3 s pour le faire.",
                    font=self.f_small, fill=(255, 210, 90))
             d.text((x0, y + 55 + 38 * len(train.PERSO_LABELS) + 42), "Échap : annuler", font=self.f_small, fill=(170, 170, 170))
@@ -880,7 +884,8 @@ def main():
                            describe(current())), "n_sizes": len(choices),
             "help": show_help, "choose": choosing, "training": training["progress"],
             "cache": CACHES[cache_idx][0] if cache_idx else None,
-            "perso_counts": perso_counts if any(perso_counts.values()) else None,
+            "perso_counts": None,                    # plus de bandeau en bas : les nombres sont dans le menu R
+            "counts": perso_counts,
             "fps": fps_ema, "lefty": lefty, "result": None if show_help else result, "live": live,
             "probs": None if show_help else probs if result else (live_probs if live else None),
             "countdown": countdown, "message": None if show_help else message, "heads": current().heads, "cards": step in CARDS,
