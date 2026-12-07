@@ -317,14 +317,18 @@ class VideoStrip:
         # Pas d'apprentissage adapté à chaque direction (comme Adam, en plus simple) : converge en quelques centaines de pas.
         lam, V = np.linalg.eigh(C)
         precond = V @ np.diag(1 / np.sqrt(lam + 1e-4)) @ V.T
-        lr = 0.8 / np.sqrt(lam.max())               # stable : les valeurs propres de precond @ C sont les sqrt(lam)
+        lam = np.maximum(lam, 0)                     # image toute unie (caméra masquée) : rien à apprendre, mais pas de plantage
+        lr = 0.8 / np.sqrt(lam.max() + 1e-8)         # stable : les valeurs propres de precond @ C sont les sqrt(lam)
         k = np.random.default_rng().normal(0, 1, 9)
         traj, losses = [], []
         for _ in range(3000):
             traj.append(k.copy())
             losses.append(float(k @ C @ k - 2 * b @ k + y @ y / len(y)))
             k = k - lr * precond @ (C @ k - b)
-        self.traj, self.losses = np.array(traj), np.array(losses)
+        # Le filtre finit par retrouver exactement la cible : l'erreur tend vers 0, et les arrondis de la formule
+        # développée peuvent la rendre très légèrement négative (log impossible). On la borne au-dessus de 0.
+        losses = np.nan_to_num(np.array(losses), nan=0.0, posinf=0.0)
+        self.traj, self.losses = np.array(traj), np.maximum(losses, losses[0] * 1e-6 + 1e-12)
         self.train_gray = gray
         self.train_scale = float(np.percentile(np.abs(target), 99) * 255 + 1e-6)
 
@@ -345,9 +349,9 @@ class VideoStrip:
         d.text((x0, y), f"Essai n° {i + 1} : les 9 poids", font=p.f_small, fill=WHITE); y += 32
         self._table(d, x0 + 20, y, k, weights=True, fmt="{:+.1f}"); y += 3 * 46 + 16
         d.text((x0, y), "Ses erreurs :", font=p.f_small, fill=WHITE); y += 34
-        lo, hi = np.log(self.losses.min() + 1e-6), np.log(self.losses.max() + 1e-6)
-        pts = [(x0 + int(j * 360 / (len(self.losses) - 1)),
-                y + 90 - int(90 * (np.log(self.losses[j] + 1e-6) - lo) / (hi - lo + 1e-6))) for j in range(i + 1)]
+        logs = np.log(self.losses + 1e-6)
+        lo, hi = logs.min(), logs.max()
+        pts = [(x0 + int(j * 360 / (len(logs) - 1)), y + 90 - int(90 * (logs[j] - lo) / (hi - lo + 1e-6))) for j in range(i + 1)]
         d.rectangle((x0, y, x0 + 360, y + 90), outline=(90, 90, 90))
         if len(pts) > 1:
             d.line(pts, fill=(214, 80, 60), width=3)
