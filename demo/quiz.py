@@ -4,7 +4,7 @@ Un clip d'un joueur que le modèle n'a jamais vu est rejoué en squelette, éven
 avec une partie du corps cachée. La salle vote, puis on révèle la réponse et celle de l'IA
 (qui reçoit le même cache : la partie cachée est gelée, elle n'en voit plus le mouvement).
 
-Touches : ENTRÉE révéler   N clip suivant   K changer de cache   V / ÉCHAP quitter
+Touches : 1 2 3 réponse de la salle   ENTRÉE révéler   N clip suivant   K changer de cache   V / ÉCHAP quitter
 """
 import numpy as np
 from PIL import Image, ImageDraw
@@ -28,7 +28,7 @@ class Quiz:
                       if players[i] in set(test_p) and Y[i].sum() > 0]
         self.rng = np.random.default_rng()
         self.cache_idx = 0
-        self.score = [0, 0]                      # bonnes réponses de l'IA / clips révélés
+        self.score = {"ia": 0, "n": 0, "salle": 0, "n_salle": 0}   # bonnes réponses / tours (la salle : si elle a voté)
         self.next_clip()
 
     # -- état --------------------------------------------------------------- #
@@ -36,16 +36,21 @@ class Quiz:
         k = self.rng.integers(len(HEADS))        # geste tiré au hasard, puis un clip de ce geste
         choices = [i for i, (_, y) in enumerate(self.items) if y == k]
         self.clip, self.label = self.items[self.rng.choice(choices)]
-        self.revealed, self.probs, self.t0 = False, None, None
+        self.revealed, self.probs, self.t0, self.human = False, None, None, None
+
+    def ia_guess(self):
+        k = int(np.argmax(self.probs))
+        return k if self.probs[k] >= self.min_conf else None
 
     def reveal(self, model):
         if self.revealed:
             return
         self.probs = model(apply_cache(self.clip, CACHES[self.cache_idx][1]))
-        k = int(np.argmax(self.probs))
-        guess = k if self.probs[k] >= self.min_conf else None
-        self.score[0] += guess == self.label
-        self.score[1] += 1
+        self.score["ia"] += self.ia_guess() == self.label
+        self.score["n"] += 1
+        if self.human is not None:
+            self.score["salle"] += self.human == self.label
+            self.score["n_salle"] += 1
         self.revealed = True
 
     def handle_key(self, key, model):
@@ -54,11 +59,13 @@ class Quiz:
             return False
         if key in (13, 10):                      # ENTRÉE
             self.reveal(model)
+        elif ord("1") <= key < ord("1") + len(HEADS) and not self.revealed:
+            self.human = key - ord("1")          # la réponse de la salle (on peut changer avant ENTRÉE)
         elif key == ord("n"):
             self.next_clip()
         elif key == ord("k"):
             self.cache_idx = (self.cache_idx + 1) % len(CACHES)
-            self.revealed, self.probs = False, None     # même clip, nouveau cache : on revote
+            self.revealed, self.probs, self.human = False, None, None   # même clip, nouveau cache : on revote
         return True
 
     # -- rendu -------------------------------------------------------------- #
@@ -83,7 +90,8 @@ class Quiz:
         y = 120
         for k, head in enumerate(HEADS):
             hit = self.revealed and k == self.label
-            d.rounded_rectangle((x0, y, w - 30, y + 54), 10, fill=self.gesture_rgb[head] if hit else (48, 48, 56))
+            d.rounded_rectangle((x0, y, w - 30, y + 54), 10, fill=self.gesture_rgb[head] if hit else (48, 48, 56),
+                                outline=(255, 210, 90) if k == self.human else None, width=4)
             d.text((x0 + 18, y + 27), f"{k + 1}   {HEADS_FR[head]}", font=p.f_med, fill=(255, 255, 255), anchor="lm")
             if self.revealed:
                 d.text((w - 46, y + 27), f"IA {self.probs[k]:.0%}", font=p.f_small, fill=(255, 255, 255), anchor="rm")
@@ -92,15 +100,26 @@ class Quiz:
         y += 20
         if not self.revealed:
             d.text((x0, y), "Votez à main levée !", font=p.f_med, fill=(255, 255, 255))
-            d.text((x0, y + 45), "ENTRÉE : réponse", font=p.f_small, fill=(255, 210, 90))
+            d.text((x0, y + 45), "1, 2 ou 3 : la réponse de la salle" if self.human is None else
+                   f"La salle dit : {HEADS_FR[HEADS[self.human]]}", font=p.f_small, fill=(255, 210, 90))
+            d.text((x0, y + 75), "ENTRÉE : révéler", font=p.f_small, fill=(255, 210, 90))
         else:
-            k = int(np.argmax(self.probs))
-            ia = HEADS_FR[HEADS[k]] if self.probs[k] >= self.min_conf else self.neutral_fr
-            ok = self.probs[k] >= self.min_conf and k == self.label
-            d.text((x0, y), f"Réponse : {HEADS_FR[HEADS[self.label]]}", font=p.f_med, fill=(255, 255, 255))
-            d.text((x0, y + 45), f"L'IA : {ia}", font=p.f_med, fill=(120, 220, 140) if ok else (240, 120, 120))
-            d.text((x0, y + 95), f"Score de l'IA : {self.score[0]} / {self.score[1]}", font=p.f_small,
-                   fill=(200, 200, 200))
+            d.text((x0, y), f"C'était : {HEADS_FR[HEADS[self.label]]}", font=p.f_med, fill=(255, 255, 255))
+            y += 50
+            ia = self.ia_guess()
+            half = (w - 30 - x0 - 16) // 2
+            for i, (who, guess, pts, n) in enumerate([("La salle", self.human, self.score["salle"], self.score["n_salle"]),
+                                                       ("L'IA", ia, self.score["ia"], self.score["n"])]):
+                bx = x0 + i * (half + 16)
+                ok = guess is not None and guess == self.label
+                silent = i == 0 and guess is None        # la salle n'a pas voté : ni juste ni faux
+                col = (150, 150, 150) if silent else (120, 220, 140) if ok else (240, 120, 120)
+                d.rounded_rectangle((bx, y, bx + half, y + 150), 10, outline=col, width=3, fill=(36, 36, 44))
+                d.text((bx + 14, y + 10), who, font=p.f_key, fill=(255, 210, 90))
+                ans = "pas de réponse" if guess is None and i == 0 else                       self.neutral_fr if guess is None else HEADS_FR[HEADS[guess]]
+                d.text((bx + 14, y + 44), ans, font=p.f_small, fill=(255, 255, 255))
+                d.text((bx + 14, y + 74), "—" if silent else "juste" if ok else "faux", font=p.f_med, fill=col)
+                d.text((bx + 14, y + 116), f"score : {pts} / {n}", font=p.f_small, fill=(200, 200, 200))
         for i, txt in enumerate(["N : autre joueur", "K : cacher une partie du corps", "V : quitter le jeu"]):
             d.text((x0, h - 100 + 30 * i), txt, font=p.f_small, fill=(170, 170, 170))
         return np.asarray(im)[:, :, ::-1].copy()            # RGB -> BGR pour OpenCV
