@@ -795,3 +795,112 @@ class Essai:
         self.i += 1
         self.phase, self.t_end = "pause", now + self.PAUSE_S
         return self.last, None
+
+
+# --------------------------------------------------------------------------- #
+# Fiches d'explication (touche E) pour les étapes 4 et 5
+# --------------------------------------------------------------------------- #
+CARDS = {
+    4: [
+        {"title": "Plus une vidéo : une image du mouvement",
+         "lines": ["À droite, chaque ligne est une coordonnée d'une articulation : 33 points × (x, y, z) = 99 lignes.",
+                   "Chaque colonne est un instant : 4 secondes à 18 images par seconde = 72 colonnes.",
+                   "La couleur donne la valeur : jaune = grand, violet = petit.",
+                   "4 secondes de geste tiennent dans une seule image."]},
+        {"title": "Combien de nombres ?",
+         "lines": ["Vidéo, 4 s : 72 images × 1280 × 720 pixels × 3 couleurs ≈ 200 millions de nombres.",
+                   "Squelette, 4 s : 72 instants × 33 points × 3 = 7 128 nombres.",
+                   "Environ 28 000 fois moins !",
+                   "On a gardé le mouvement et jeté le décor : les habits, la salle, la lumière."]},
+        {"title": "Qui trouve le squelette ? MediaPipe",
+         "lines": ["Un logiciel de Google, déjà entraîné : on l'utilise tel quel, sans le modifier.",
+                   "À l'intérieur, deux CNN, comme à l'étape 3 :",
+                   "• réseau 1 : trouve la personne dans l'image (3,0 millions de poids) ;",
+                   "• réseau 2 : place les 33 points, en 3D (3,2 millions de poids).",
+                   "Au total ≈ 6 millions de poids, environ 25 ms par image sur ce PC.",
+                   "Le réseau 1 ne sert que quand il perd la personne : ensuite, il la suit."]},
+        {"title": "Qui fait le gros du travail ?",
+         "lines": ["MediaPipe « voit » le corps. Notre réseau n'a plus qu'à lire le mouvement :",
+                   "il peut être 20 à 50 fois plus petit."],
+         "bars": [("CNN vidéo (étape 2)", 33_371_472), ("MediaPipe (le squelette)", 6_134_573),
+                  ("Notre CNN 1D (étape 5)", 324_995), ("Notre MLP (étape 5)", 118_659)]},
+    ],
+    5: [
+        {"title": "Ce qui se passe",
+         "lines": ["1. MediaPipe trouve vos 33 points, 18 fois par seconde.",
+                   "2. On garde les 4 dernières secondes : l'image du mouvement de l'étape 4.",
+                   "3. Le classifieur répond par 3 pourcentages : coup droit, revers, service / smash.",
+                   "Si aucun ne dépasse 50 % : « neutre / ne sais pas »."]},
+        {"title": "Quand répond-il ?",
+         "lines": ["Tout seul : vos poignets accélèrent puis s'arrêtent, le geste est fini, il le juge.",
+                   "ESPACE : compte à rebours 3, 2, 1, puis 3 secondes pour faire le geste.",
+                   "C : en continu, il juge 5 fois par seconde, et les barres bougent en direct."]},
+        {"title": "Les modèles 1 à 4 (en bas de l'écran)",
+         "lines": ["Même tâche, mais une expérience différente :",
+                   "1 : CNN 1D appris sur 1 joueur : 63 % de bonnes réponses sur des inconnus",
+                   "2 : le même, appris sur 5 joueurs : 72 %",
+                   "3 : le même, appris sur 45 joueurs : 95 %",
+                   "4 : MLP, 45 joueurs : 90 %, avec 3 fois moins de poids",
+                   "Plus d'exemples variés, meilleur sur des inconnus.",
+                   "Jambes hors champ : une version « haut du corps » prend le relais toute seule."]},
+        {"title": "CNN 1D ou MLP ?",
+         "lines": ["CNN 1D (325 000 poids) : un filtre glisse dans le temps, il voit l'ordre des mouvements.",
+                   "MLP (119 000 poids) : il résume le geste (moyenne, écart, min, max de chaque point "
+                   "et de sa vitesse), puis décide.",
+                   "Plus léger, mais presque aveugle à l'ordre : sur un geste joué à l'envers, il garde "
+                   "sa réponse 84 % du temps, le CNN 65 %."]},
+        {"title": "Les points rouges",
+         "lines": ["Après un geste, à gauche : votre geste rejoué.",
+                   "Plus un point est gros et rouge, plus il a compté dans la réponse.",
+                   "En dessous : à quel moment du geste il a regardé.",
+                   "Souvent : le bras de la raquette, au moment de la frappe."]},
+        {"title": "Lui apprendre un geste : le fine-tuning",
+         "lines": ["Il a appris sur 45 joueurs filmés ailleurs, et ne connaît que 3 gestes.",
+                   "Apprenons-lui « victoire » : les deux bras levés.",
+                   "R puis 4 : 5 exemples de victoire.  R puis 5 : 3 exemples neutres.",
+                   "T : il garde tout ce qu'il sait, on ajoute 1 neurone de sortie (+129 poids). Environ 5 s.",
+                   "0 : le nouveau modèle.   D D : tout effacer."]},
+    ],
+}
+
+
+def _wrap(d, text, font, width):
+    out, line = [], ""
+    for word in text.split(" "):
+        test = (line + " " + word).strip()
+        if line and d.textlength(test, font=font) > width:
+            out.append(line); line = word
+        else:
+            line = test
+    return out + [line]
+
+
+def draw_card(img, p, step, i):
+    """Fiche n° i de l'étape, dans un cadre à gauche de l'écran."""
+    cards = CARDS[step]
+    card = cards[i]
+    h, w = img.shape[:2]
+    x0, y0, x1 = 20, 70, w // 2 - 30                 # moitié gauche : l'image du mouvement (étape 4) reste visible
+    pi = _pil(img); d = ImageDraw.Draw(pi)
+    rows = [l for line in card["lines"] for l in _wrap(d, line, p.f_small, x1 - x0 - 40) + [None]]
+    n_text = sum(r is not None for r in rows)
+    y1 = min(h - 20, y0 + 70 + 28 * n_text + 6 * (len(rows) - n_text) + 60 * len(card.get("bars", [])) + 50)
+    d.rounded_rectangle((x0, y0, x1, y1), 14, fill=(18, 18, 24), outline=YELLOW, width=2)
+    d.text((x0 + 20, y0 + 16), card["title"], font=p.f_med, fill=YELLOW)
+    y = y0 + 70
+    for l in rows:
+        if l is None:
+            y += 6
+        else:
+            d.text((x0 + 20, y), l, font=p.f_small, fill=WHITE); y += 28
+    if card.get("bars"):
+        top = max(v for _, v in card["bars"])
+        for name, v in card["bars"]:
+            d.text((x0 + 20, y), name, font=p.f_small, fill=WHITE)
+            d.text((x1 - 20, y), f"{v:,}".replace(",", " "), font=p.f_small, fill=WHITE, anchor="ra")
+            bw = max(3, int((x1 - x0 - 40) * v / top))
+            d.rectangle((x0 + 20, y + 30, x0 + 20 + bw, y + 44), fill=YELLOW)
+            y += 60
+    d.text((x1 - 20, y1 - 34), f"E : {'suite' if i + 1 < len(cards) else 'fermer'}   ({i + 1}/{len(cards)})",
+           font=p.f_small, fill=GREY, anchor="ra")
+    img[:] = _bgr(pi)

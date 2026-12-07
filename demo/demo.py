@@ -52,7 +52,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 import train
 from explain import Explainer
-from parcours import Essai, Menu, PhotoStage, VideoCNN, VideoCNNStage, VideoStrip, draw_attention, draw_movement, make_attention
+from parcours import CARDS, Essai, Menu, PhotoStage, VideoCNN, VideoCNNStage, VideoStrip, draw_attention, draw_card, draw_movement, make_attention
 from quiz import Quiz
 from gtas_core import (CACHES, HEADS, HEADS_FR, NEUTRAL, NEUTRAL_FR, LEFT_IDX, apply_cache, MP_FLIP, POSE_CONNECTIONS, RIGHT_IDX,
                        TARGET_FPS, Predictor, gaussian_smooth_time, resample)
@@ -273,7 +273,7 @@ class Painter:
         elif st.get("weights"):
             self._panel(img, (w // 2 - 470, 60, w // 2 + 470, 60 + 200 + 56 * len(st["weights"])), 0.88)
         if st["choose"]:
-            self._panel(img, (w // 2 - 260, h // 2 - 150, w // 2 + 260, h // 2 + 180), 0.8)
+            self._panel(img, (w // 2 - 260, h // 2 - 150, w // 2 + 260, h // 2 + 215), 0.8)
         if st["perso_counts"] and not st["result"]:
             self._panel(img, (0, h - 50, w, h))
         if st.get("choices") and not st["result"]:
@@ -285,7 +285,7 @@ class Painter:
         d.text((20, 12), st["model_desc"], font=self.f_small, fill=(255, 255, 255))
         tags = ([f"CACHE : {st['cache']}"] if st["cache"] else []) + \
                (["GAUCHER"] if st["lefty"] else []) + (["CONTINU"] if st["live"] else []) + \
-               [f"{st['fps']:.0f} img/s"] + (["TAB : modèle suivant"] if st.get("choices") else []) + ["H : aide"]
+               [f"{st['fps']:.0f} img/s"] + (["TAB : modèle suivant"] if st.get("choices") else []) +                (["E : explications"] if st.get("cards") else []) + ["H : aide"]
         d.text((w - 20, 12), "    ".join(tags), font=self.f_small, fill=(190, 190, 190), anchor="ra")
 
         # Résultat + confiance du modèle pour ce geste.
@@ -329,14 +329,16 @@ class Painter:
             d.rounded_rectangle((x0, y0, x0 + max(10, int(bw * st["training"])), y0 + 18), 5, fill=(255, 210, 90))
         if st["choose"]:
             x0, y = w // 2 - 230, h // 2 - 130
-            d.text((x0, y), "Quel geste allez-vous faire ?", font=self.f_med, fill=(255, 255, 255))
+            d.text((x0, y), "Enregistrer un exemple : quel geste ?", font=self.f_med, fill=(255, 255, 255))
             for i, l in enumerate(train.PERSO_LABELS):
                 d.text((x0, y + 55 + 38 * i), str(i + 1), font=self.f_key, fill=(255, 210, 90))
                 d.text((x0 + 50, y + 55 + 38 * i), LABEL_FR[l].capitalize() +
                        ("  (immobile, ou autre mouvement)" if l == NEUTRAL else
                         "  (les deux bras levés)" if l == "victory" else ""),
                        font=self.f_small, fill=(230, 230, 230))
-            d.text((x0, y + 55 + 38 * len(train.PERSO_LABELS) + 10), "Échap : annuler", font=self.f_small, fill=(170, 170, 170))
+            d.text((x0, y + 55 + 38 * len(train.PERSO_LABELS) + 10), "Puis 3, 2, 1 : vous avez 3 s pour le faire.",
+                   font=self.f_small, fill=(255, 210, 90))
+            d.text((x0, y + 55 + 38 * len(train.PERSO_LABELS) + 42), "Échap : annuler", font=self.f_small, fill=(170, 170, 170))
         if st.get("weights") and not st["help"]:
             self.weights_panel(d, w, st["weights"])
         if st["help"]:
@@ -344,7 +346,8 @@ class Painter:
             d.text((x0, y), "Faites un coup droit, un revers, un service ou un smash,", font=self.f_small, fill=(255, 255, 255))
             d.text((x0, y + 30), "puis restez immobile une seconde.", font=self.f_small, fill=(255, 255, 255))
             d.text((x0, y + 60), "Face à la caméra, buste et bras visibles (corps entier si possible).", font=self.f_small, fill=(255, 255, 255))
-            keys = [("1 ... %d" % st["n_sizes"], "choisir le modèle (liste en bas de l'écran)"),
+            keys = [("E", "explications, fiche par fiche"),
+                    ("1 ... %d" % st["n_sizes"], "choisir le modèle (liste en bas de l'écran)"),
                     ("TAB", "modèle suivant"),
                     ("I", "le poids des réseaux : MLP, CNN, CNN vidéo"),
                     ("ESPACE", "compte à rebours 3, 2, 1 puis geste"),
@@ -359,7 +362,7 @@ class Painter:
                     ("G", "mode gaucher"), ("S", "afficher / masquer le squelette"),
                     ("F", "plein écran"), ("H", "afficher / masquer cette aide"), ("M", "menu des étapes")]
             for i, (k, txt) in enumerate(keys):
-                yy = y + 110 + 30 * i
+                yy = y + 106 + 28 * i
                 d.text((x0, yy), k, font=self.f_key, fill=(255, 210, 90))
                 d.text((x0 + 140, yy), txt, font=self.f_small, fill=(230, 230, 230))
         img[:] = cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR)
@@ -526,6 +529,7 @@ def main():
     show_skel, lefty, fullscreen = True, False, False
     show_help, help_until = False, None
     show_weights, weights_until = False, 0.0         # touche I
+    card = None                                      # touche E : n° de la fiche d'explication affichée
     probs, result, result_until = None, None, 0.0
     live, live_probs, last_live = False, None, 0.0   # mode continu (touche C)
     cache_idx = 0                                    # partie du corps cachée au modèle (touche K)
@@ -547,8 +551,9 @@ def main():
     def reset_view():
         """Remet l'affichage et le suivi du corps dans l'état du lancement de la démo."""
         nonlocal view, view_seen, view_since, pixel_view, show_skel, live, live_probs, attention
-        nonlocal countdown_end, record_end, choosing, cache_idx, show_help, show_weights, weights_until
+        nonlocal countdown_end, record_end, choosing, cache_idx, show_help, show_weights, weights_until, card
         view, view_seen, view_since = "full", "full", 0.0
+        card = None
         pixel_view, show_skel, live, live_probs, attention = 0, True, False, None, None
         countdown_end = record_end = None
         choosing, cache_idx, show_help, show_weights, weights_until = False, 0, False, False, 0.0
@@ -640,13 +645,15 @@ def main():
         lm = window_motion(buf, t_now, RECORD_S, lefty)
         if lm is None or len(lm) < 10:
             print("Exemple ignoré : corps pas assez visible pendant l'enregistrement")
-            return
+            return "Exemple raté : corps pas assez visible. R pour recommencer"
         folder = os.path.join(train.PERSO_DIR, label)
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, time.strftime("%Y%m%d_%H%M%S") + ".npz")
         np.savez(path, world_landmarks=lm, fps=TARGET_FPS)
         perso_counts[label] += 1
         print(f"Exemple « {label} » enregistré : {path}")
+        return (f"Exemple n° {perso_counts[label]} de {LABEL_FR[label]} enregistré.   "
+                "R : un autre exemple    T : fine-tuning")
 
     def classify(t_now, seconds):
         nonlocal probs, result, result_until, attention
@@ -790,13 +797,15 @@ def main():
             else:
                 countdown_end, record_end = None, now + RECORD_S
         elif record_end is not None:
-            message = ("Enregistrement : " + LABEL_FR[record_label]) if record_label else "À vous ! Faites votre geste"
+            message = (f"Faites le geste {LABEL_FR[record_label]} maintenant ({record_end - now:.0f} s)"
+                       if record_label else "À vous ! Faites votre geste")
             if now >= record_end:
                 record_end = None
-                if record_label:
-                    save_example(t, record_label)
+                if record_label:                      # exemple pour le fine-tuning : on l'enregistre, sans le juger
+                    note, note_until = save_example(t, record_label), now + 5.0
                     record_label = None
-                classify(t, RECORD_S)
+                else:
+                    classify(t, RECORD_S)
         elif not body_ok and person:                  # quelqu'un, mais bras ou mains hors de vue
             if step != 4:                             # étape 4 : les articulations non vues sont en noir, à 0
                 message = "Bras ou mains hors de vue : reconnaissance du geste impossible"
@@ -861,12 +870,14 @@ def main():
             "help": show_help, "choose": choosing, "training": training["progress"],
             "cache": CACHES[cache_idx][0] if cache_idx else None,
             "perso_counts": perso_counts if any(perso_counts.values()) else None,
-            "fps": fps_ema, "lefty": lefty, "result": result, "live": live,
-            "probs": probs if result else (live_probs if live else None),
-            "countdown": countdown, "message": message, "heads": current().heads,
+            "fps": fps_ema, "lefty": lefty, "result": None if show_help else result, "live": live,
+            "probs": None if show_help else probs if result else (live_probs if live else None),
+            "countdown": countdown, "message": None if show_help else message, "heads": current().heads, "cards": step in CARDS,
             "weights": weights_rows() if show_weights or now < weights_until else None,
             "choices": choice_labels() if step in (5, None) and essai is None else None})
-        if step == 5 and attention is not None:      # après les fonds de l'overlay, pour rester lisible
+        if card is not None and step in CARDS:        # fiche d'explication : à gauche, à la place des points rouges
+            draw_card(frame, painter, step, card)
+        elif step == 5 and attention is not None:    # après les fonds de l'overlay, pour rester lisible
             draw_attention(frame, painter, attention, now)
         cv2.imshow(win, frame)
 
@@ -897,6 +908,9 @@ def main():
             else:
                 delete_armed_until = now + 3.0
                 note, note_until = "Appuyez encore sur D pour supprimer le modèle perso et vos exemples", now + 3.0
+        elif key == ord("e") and step in CARDS:      # fiche suivante ; après la dernière, on ferme
+            card = 0 if card is None else (card + 1 if card + 1 < len(CARDS[step]) else None)
+            show_help = False
         elif key == ord("i"):
             show_weights, weights_until = not show_weights, 0.0
         elif key == ord("r") and countdown_end is None and record_end is None:
