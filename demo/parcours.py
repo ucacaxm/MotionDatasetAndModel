@@ -1,4 +1,4 @@
-"""Le parcours de la démo (20 min) : menu, étapes sur la vidéo, panneaux du squelette, banc d'essai.
+"""Le parcours de la démo (atelier d'1 h) : menu, étapes sur la vidéo, panneaux du squelette, banc d'essai.
 
 Chaque écran plein (Menu, VideoStrip, VideoCNNStage, PhotoStage) a la même interface :
   render(frame, w, h, now) -> image BGR      handle_key(key) -> False pour quitter l'écran
@@ -80,18 +80,287 @@ class Menu:
 # --------------------------------------------------------------------------- #
 # Étape 1 : une vidéo = une pile d'images = des nombres
 # --------------------------------------------------------------------------- #
+# Filtres 3 × 3 faits à la main pour l'étape 1 : les mêmes motifs que ceux appris par le CNN (étape 3).
+HAND_FILTERS = [("bords verticaux", np.array([[-1, 0, 1], [-2, 0, 2], [-1, 0, 1]], np.float32)),
+                ("bords horizontaux", np.array([[-1, -2, -1], [0, 0, 0], [1, 2, 1]], np.float32))]
+
+
 class VideoStrip:
-    """ESPACE : direct -> image figée -> la même en nombres -> ce qui change -> direct."""
+    """ESPACE : direct -> image figée -> la même en nombres -> un petit réseau de neurones -> réseau complètement connecté -> un filtre qui glisse
+    -> le CNN apprend ses filtres -> ce qui change -> direct."""
+    NN, FC, FILTER, TRAIN, MOTION, N_MODES = 3, 4, 5, 6, 7, 8
     goal = "menu"
     SECONDS, THUMBS = 3.0, 8
+    CELL = 40                                        # taille d'une case de l'image en nombres
+    SWEEP_S = 12.0                                   # durée du passage du filtre sur toute l'image
 
     def __init__(self, painter):
         self.p = painter
         self.buf = collections.deque()
         self.mode, self.still, self.prev = 0, None, None
+        self.filter_idx, self.t_filter, self.filtered = 0, 0.0, None
+        self.fc, self.traj = None, None
+        self.clock, self.t_last, self.paused = 0.0, None, False   # horloge des animations, arrêtée par P
+
+    # -- écran « un petit réseau de neurones » : 4 entrées, 2 couches cachées, 2 sorties -------------- #
+    NN_SIZES = [4, 5, 5, 2]
+    # Exemple météo : la pression chute, la pluie arrive. Le réseau reçoit les mesures ramenées entre 0 et 1
+    # (température ÷ 30, pression : écart à 990 hPa ÷ 40).
+    NN_IN = [("température hier", "16 °C", 16 / 30), ("température aujourd'hui", "13 °C", 13 / 30),
+             ("pression hier", "1021 hPa", (1021 - 990) / 40), ("pression aujourd'hui", "1006 hPa", (1006 - 990) / 40)]
+    NN_INPUT = np.round([v for _, _, v in NN_IN], 2)
+    NN_OUT = ["il va pleuvoir", "du soleil"]
+    NN_X = [300, 540, 780, 1020]
+    NN_STEP_S = 3.0                                  # un neurone détaillé toutes les 3 s
+
+    def _nn(self):
+        """Poids fixes (tirés une fois) et passage avant : somme pondérée, puis on garde si positif."""
+        if not hasattr(self, "nn_w"):
+            rng = np.random.default_rng(109)           # graine choisie : des neurones actifs, une sortie nette
+            self.nn_w = [np.round(rng.normal(0, 1, (a, b)), 1) + 0.0 for a, b in zip(self.NN_SIZES, self.NN_SIZES[1:])]
+            vals = [self.NN_INPUT]
+            for k, wm in enumerate(self.nn_w):
+                z = vals[-1] @ wm
+                vals.append(np.maximum(z, 0) if k < len(self.nn_w) - 1 else z)
+            e = np.exp(vals[-1] - vals[-1].max())
+            self.nn_vals, self.nn_prob = vals, e / e.sum()
+        return self.nn_w, self.nn_vals
+
+    def _nn_draw(self, w, h):
+        weights, vals = self._nn()
+        canvas = np.full((h, w, 3), BG[::-1], np.uint8)
+        xs = self.NN_X
+        pos = [[(x, int(y)) for y in np.linspace(150, 470, n)] for x, n in zip(xs, self.NN_SIZES)]
+        pos[-1] = [(xs[-1], 240), (xs[-1], 380)]
+        hidden = [(l, j) for l in range(1, len(self.NN_SIZES)) for j in range(self.NN_SIZES[l])]
+        hl, hj = hidden[int(self.clock / self.NN_STEP_S) % len(hidden)]   # le neurone détaillé
+        for l, wm in enumerate(weights):
+            for i, a in enumerate(pos[l]):
+                for j, b in enumerate(pos[l + 1]):
+                    v = wm[i, j]
+                    mine = l + 1 == hl and j == hj
+                    col = (90, 210, 255) if mine else (214, 120, 42) if v > 0 else (60, 80, 214)   # BGR : bleu +, rouge -
+                    cv2.line(canvas, a, b, col, max(1, int(abs(v) * 3)) + (1 if mine else 0), cv2.LINE_AA)
+        for l, layer in enumerate(pos):
+            for j, c in enumerate(layer):
+                mine = l == hl and j == hj
+                cv2.circle(canvas, c, 32, (60, 60, 60), -1, cv2.LINE_AA)
+                cv2.circle(canvas, c, 32, (90, 210, 255) if mine else (230, 230, 230), 4 if mine else 2, cv2.LINE_AA)
+        return canvas, pos, (hl, hj)
+
+    def _nn_panel(self, d, w, pos, focus):
+        p = self.p
+        weights, vals = self._nn()
+        fr = lambda v: f"{v:.2f}".replace(".", ",")
+        for l, layer in enumerate(pos):
+            for j, (x, y) in enumerate(layer):
+                d.text((x, y), fr(vals[l][j]), font=p.f_small, fill=WHITE, anchor="mm")
+        for x, t in zip(self.NN_X, ["4 entrées", "couche cachée 1", "couche cachée 2", "2 sorties"]):
+            d.text((x, 96), t, font=p.f_key, fill=YELLOW, anchor="mm")
+        for (x, y), (name, measure, _) in zip(pos[0], self.NN_IN):
+            d.text((x - 44, y - 14), name, font=p.f_small, fill=WHITE, anchor="rm")
+            d.text((x - 44, y + 14), measure, font=p.f_key, fill=YELLOW, anchor="rm")
+        d.text((40, 504), "(mesures ramenées entre 0 et 1)", font=p.f_small, fill=GREY)
+        for (x, y), name, pr in zip(pos[-1], self.NN_OUT, self.nn_prob):
+            d.text((x + 46, y - 14), name, font=p.f_key, fill=WHITE)
+            d.text((x + 50, y + 22), f"{pr:.0%}", font=p.f_small, fill=YELLOW)
+        n = sum(a * b for a, b in zip(self.NN_SIZES, self.NN_SIZES[1:]))
+        d.text((w - 20, 504), f"{n} poids (les traits)", font=p.f_small, fill=GREY, anchor="rm")
+        hl, hj = focus
+        xin, wcol = vals[hl - 1], weights[hl - 1][:, hj]
+        terms = " + ".join(f"{fr(a)} × ({f'{b:+.1f}'.replace('.', ',')})" for a, b in zip(xin, wcol))
+        z = float(xin @ wcol)
+        last = hl == len(self.NN_SIZES) - 1
+        end = f" = {fr(z)}" if last else f" = {fr(z)}  →  {'on garde' if z > 0 else 'négatif : 0'}"
+        y = 556
+        d.text((60, y), "Un neurone (en jaune) : chaque entrée × son poids, puis on additionne" +
+               ("." if last else " ; s'il est négatif, il vaut 0."), font=p.f_small, fill=WHITE)
+        d.text((60, y + 40), terms + end, font=p.f_small, fill=YELLOW)
+
+    def _fc_view(self, w, h):
+        """Chaque neurone relié à chaque case de l'image : un écheveau de fils (calculé une fois)."""
+        if self.fc is not None:
+            return self.fc
+        big = (self.still * 0.35).astype(np.uint8)
+        c = self.CELL
+        gh, gw = (h - 72) // c, w // c
+        neurons = [(w - 70, int(y)) for y in np.linspace(250, h - 130, 5)]
+        # Les fils des autres neurones en gris, ceux du premier en jaune par-dessus.
+        for alpha, group, col in [(0.3, neurons[1:], (200, 200, 200)), (0.8, neurons[:1], (90, 210, 255))]:
+            lines = np.zeros_like(big)
+            for nx, ny in group:
+                for gy in range(gh):
+                    for gx in range(gw - 3):
+                        cv2.line(lines, (gx * c + c // 2, gy * c + c // 2), (nx, ny), col, 1, cv2.LINE_AA)
+            big = cv2.add(big, (lines * alpha).astype(np.uint8))
+        for gy in range(gh):
+            for gx in range(gw - 3):
+                cv2.circle(big, (gx * c + c // 2, gy * c + c // 2), 3, (255, 255, 255), -1, cv2.LINE_AA)
+        for k, (nx, ny) in enumerate(neurons):
+            cv2.circle(big, (nx, ny), 22, (42, 120, 214), -1, cv2.LINE_AA)
+            cv2.circle(big, (nx, ny), 22, (90, 210, 255) if k == 0 else (255, 255, 255), 3, cv2.LINE_AA)
+        self.fc = big
+        return big
+
+    def _fc_panel(self, d, w, h):
+        p = self.p
+        n = h * w * 3
+        fr = lambda v: f"{v:,}".replace(",", " ")
+        x0, y0 = 30, 76
+        d.rounded_rectangle((x0 - 14, y0 - 8, x0 + 700, y0 + 196), 10, fill=(20, 20, 20))
+        for font, col, text in [(p.f_key, YELLOW, "Un réseau « complètement connecté »"),
+                                (p.f_small, WHITE, f"Chaque neurone est relié à chacun des {fr(n)} nombres :"),
+                                (p.f_small, WHITE, f"{fr(n)} poids à régler, pour UN seul neurone."),
+                                (p.f_small, WHITE, f"1 000 neurones : {f"{n * 1000 / 1e9:.1f}".replace(".", ",")} milliards de poids, pour une seule image."),
+                                (p.f_small, WHITE, "Et un bras en haut à gauche ou en bas à droite :"),
+                                (p.f_small, WHITE, "pour lui, deux choses sans rapport, à apprendre deux fois.")]:
+            d.text((x0, y0), text, font=font, fill=col)
+            y0 += 32
+
+    # -- mise en page des écrans « filtre » : image à gauche, encadré fixe à droite -------------- #
+    PANEL_W = 420
+
+    def _layout(self, big, w, h):
+        """L'image réduite dans la partie gauche ; la colonne de droite reste libre pour l'encadré."""
+        iw = w - self.PANEL_W - 20
+        ih = min(h - 72 - 66 - 10, iw * big.shape[0] // big.shape[1])
+        canvas = np.full((h, w, 3), BG[::-1], np.uint8)
+        canvas[66:66 + ih, 10:10 + iw] = cv2.resize(big, (iw, ih), interpolation=cv2.INTER_AREA)
+        return canvas, w - self.PANEL_W + 10
+
+    def _table(self, d, x, y, vals, cs=46, weights=False, fmt="{:+.0f}"):
+        """Un tableau 3 × 3 : nombres de l'image (gris) ou poids du filtre (bleu +, rouge -)."""
+        p = self.p
+        for r in range(3):
+            for q in range(3):
+                v = float(vals[r, q])
+                box = (x + q * cs, y + r * cs, x + (q + 1) * cs - 3, y + (r + 1) * cs - 3)
+                if weights:
+                    a = min(1.0, abs(v) / 2)
+                    col = tuple(int(70 + (c - 70) * a) for c in ((42, 120, 214) if v > 0 else (214, 80, 60)))
+                    d.rectangle(box, fill=col)
+                    text = "0" if abs(v) < 0.05 else fmt.format(v)
+                    d.text((box[0] + cs // 2 - 1, box[1] + cs // 2 - 1), text, font=p.f_small, fill=WHITE, anchor="mm")
+                else:
+                    g = int(v)
+                    d.rectangle(box, fill=(g, g, g))
+                    d.text((box[0] + cs // 2 - 1, box[1] + cs // 2 - 1), str(g), font=p.f_small,
+                           fill=(0, 0, 0) if g > 128 else WHITE, anchor="mm")
+
+    # -- écran « filtre qui glisse » ---------------------------------------------------------- #
+    def _start_filter(self):
+        """Calcule une fois le résultat du filtre sur l'image figée ; le balayage ne fait que le dévoiler."""
+        self.t_filter = self.clock
+        gray = cv2.cvtColor(self.still, cv2.COLOR_BGR2GRAY)
+        h, w = gray.shape
+        c = self.CELL
+        self.grid = cv2.resize(gray, (w // c, h // c), interpolation=cv2.INTER_AREA).astype(np.float32)
+        self.filtered = self._apply(gray, HAND_FILTERS[self.filter_idx][1])
+
+    @staticmethod
+    def _apply(gray, k, scale=None):
+        """Le filtre sur toute l'image (calculé sur des cases de 4 points pour être lisible) -> image BGR."""
+        h, w = gray.shape
+        small = cv2.resize(gray, (w // 4, h // 4), interpolation=cv2.INTER_AREA).astype(np.float32)
+        r = np.abs(cv2.filter2D(small, -1, k))
+        r = np.clip(r / (scale or np.percentile(r, 99) + 1e-6), 0, 1)
+        return cv2.cvtColor(cv2.resize((r * 255).astype(np.uint8), (w, h), interpolation=cv2.INTER_LINEAR),
+                            cv2.COLOR_GRAY2BGR)
+
+    def _filter_view(self):
+        """L'image figée ; derrière le cadre jaune qui glisse, le résultat du filtre apparaît."""
+        big = self.still.copy()
+        gh, gw = self.grid.shape
+        n = (gh - 2) * (gw - 2)                      # positions du centre du filtre (3 × 3 cases)
+        i = min(n - 1, int((self.clock - self.t_filter) / self.SWEEP_S * n))
+        cy, cx = 1 + i // (gw - 2), 1 + i % (gw - 2)
+        c = self.CELL
+        if self.clock - self.t_filter > self.SWEEP_S:
+            big[:] = self.filtered
+        else:
+            big[:cy * c] = self.filtered[:cy * c]
+            big[cy * c:(cy + 1) * c, :(cx + 1) * c] = self.filtered[cy * c:(cy + 1) * c, :(cx + 1) * c]
+            cv2.rectangle(big, ((cx - 1) * c, (cy - 1) * c), ((cx + 2) * c, (cy + 2) * c), (90, 210, 255), 6)
+        return big, self.grid[cy - 1:cy + 2, cx - 1:cx + 2]
+
+    def _filter_panel(self, d, x0, patch):
+        """Colonne fixe : les 9 nombres sous le cadre jaune, × les 9 poids, = le résultat."""
+        p = self.p
+        name, k = HAND_FILTERS[self.filter_idx]
+        y = 76
+        d.text((x0, y), f"Filtre « {name} »", font=p.f_key, fill=YELLOW); y += 44
+        d.text((x0, y), "Sous le cadre jaune :", font=p.f_small, fill=WHITE); y += 32
+        self._table(d, x0 + 20, y, patch); y += 3 * 46 + 10
+        d.text((x0, y), "× les 9 poids du filtre :", font=p.f_small, fill=WHITE); y += 32
+        self._table(d, x0 + 20, y, k, weights=True); y += 3 * 46 + 14
+        d.text((x0, y), "= ", font=p.f_med, fill=WHITE)
+        d.text((x0 + 40, y), f"{abs(float(np.sum(patch * k))):.0f}", font=p.f_med, fill=YELLOW)
+        d.text((x0 + 120, y + 8), "(clair si grand)", font=p.f_small, fill=GREY)
+
+    # -- écran « le CNN apprend ses filtres » --------------------------------------------------- #
+    TRAIN_S = 14.0                                   # durée de l'animation de l'apprentissage
+
+    def _start_train(self):
+        """Une vraie descente de gradient sur les 9 poids, à partir de poids au hasard.
+        Exemple montré au filtre : où sont les bords verticaux (réponse du filtre fait à la main).
+        Calculée d'avance (9 poids : instantané), puis rejouée lentement."""
+        self.t_train = self.clock
+        gray = cv2.cvtColor(self.still, cv2.COLOR_BGR2GRAY)
+        h, w = gray.shape
+        small = cv2.resize(gray, (w // 4, h // 4), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+        target_k = HAND_FILTERS[0][1]
+        target = cv2.filter2D(small, -1, target_k)
+        H, W = small.shape
+        X = np.stack([small[r:H - 2 + r, q:W - 2 + q].ravel() for r in range(3) for q in range(3)], 1)
+        y = target[1:-1, 1:-1].ravel()
+        C, b = X.T @ X / len(y), X.T @ y / len(y)
+        # Pas d'apprentissage adapté à chaque direction (comme Adam, en plus simple) : converge en quelques centaines de pas.
+        lam, V = np.linalg.eigh(C)
+        precond = V @ np.diag(1 / np.sqrt(lam + 1e-4)) @ V.T
+        lr = 0.8 / np.sqrt(lam.max())               # stable : les valeurs propres de precond @ C sont les sqrt(lam)
+        k = np.random.default_rng().normal(0, 1, 9)
+        traj, losses = [], []
+        for _ in range(3000):
+            traj.append(k.copy())
+            losses.append(float(k @ C @ k - 2 * b @ k + y @ y / len(y)))
+            k = k - lr * precond @ (C @ k - b)
+        self.traj, self.losses = np.array(traj), np.array(losses)
+        self.train_gray = gray
+        self.train_scale = float(np.percentile(np.abs(target), 99) * 255 + 1e-6)
+
+    def _train_step(self):
+        n = len(self.traj)
+        u = min(1.0, (self.clock - self.t_train) / self.TRAIN_S)
+        return min(n - 1, int(n * (u ** 3)))         # au début lentement : on voit les premiers pas
+
+    def _train_view(self):
+        i = self._train_step()
+        k = self.traj[i].reshape(3, 3).astype(np.float32)
+        return self._apply(self.train_gray, k, scale=self.train_scale), k, i
+
+    def _train_panel(self, d, x0, k, i):
+        p = self.p
+        y = 76
+        d.text((x0, y), "Le CNN apprend ses filtres", font=p.f_key, fill=YELLOW); y += 44
+        d.text((x0, y), f"Essai n° {i + 1} : les 9 poids", font=p.f_small, fill=WHITE); y += 32
+        self._table(d, x0 + 20, y, k, weights=True, fmt="{:+.1f}"); y += 3 * 46 + 16
+        d.text((x0, y), "Ses erreurs :", font=p.f_small, fill=WHITE); y += 34
+        lo, hi = np.log(self.losses.min() + 1e-6), np.log(self.losses.max() + 1e-6)
+        pts = [(x0 + int(j * 360 / (len(self.losses) - 1)),
+                y + 90 - int(90 * (np.log(self.losses[j] + 1e-6) - lo) / (hi - lo + 1e-6))) for j in range(i + 1)]
+        d.rectangle((x0, y, x0 + 360, y + 90), outline=(90, 90, 90))
+        if len(pts) > 1:
+            d.line(pts, fill=(214, 80, 60), width=3)
+        y += 104
+        for t in ["Au départ, 9 poids au hasard.", "On lui montre où sont les bords.",
+                  "À chaque essai, on corrige un peu", "les poids pour moins se tromper,", "comme ceux du réseau connecté."]:
+            d.text((x0, y), t, font=p.f_small, fill=WHITE); y += 28
 
     def render(self, frame, w, h, now):
         frame = cv2.resize(frame, (w, h))
+        if not self.paused:
+            self.clock += now - (self.t_last or now)
+        self.t_last = now
         tw, th = w // self.THUMBS, h // self.THUMBS
         self.buf.append((now, cv2.resize(frame, (tw, th), interpolation=cv2.INTER_AREA)))
         while self.buf[0][0] < now - self.SECONDS:
@@ -99,7 +368,8 @@ class VideoStrip:
         gray = cv2.GaussianBlur(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (5, 5), 0)
         moved = cv2.absdiff(gray, self.prev if self.prev is not None else gray) > 25   # > 25 : au-dessus du bruit du capteur
         self.prev = gray
-        if self.mode == 3:                           # le seul écran où l'on compte vraiment ce qui change
+        side = None                                  # (fonction qui dessine l'encadré de droite, x de la colonne)
+        if self.mode == self.MOTION:                 # le seul écran où l'on compte vraiment ce qui change
             big = (frame * 0.25).astype(np.uint8)
             big[moved] = (90, 235, 255)
             self.changed = 0.8 * getattr(self, "changed", 0.0) + 0.2 * float(moved.mean())
@@ -109,7 +379,24 @@ class VideoStrip:
         else:
             big = self.still.copy()
             if self.mode == 2:
-                self.p.pixels(big, 40, numbers_only=False)
+                self.p.pixels(big, self.CELL, numbers_only=False)
+            elif self.mode == self.NN:
+                big, pos, focus = self._nn_draw(w, h)
+                side = (lambda d: self._nn_panel(d, w, pos, focus))
+            elif self.mode == self.FC:
+                big = self._fc_view(w, h).copy()
+            elif self.mode == self.FILTER:
+                if self.filtered is None:
+                    self._start_filter()
+                img, patch = self._filter_view()
+                big, x = self._layout(img, w, h)
+                side = (lambda d: self._filter_panel(d, x, patch))
+            elif self.mode == self.TRAIN:
+                if self.traj is None:
+                    self._start_train()
+                img, k, i = self._train_view()
+                big, x = self._layout(img, w, h)
+                side = (lambda d: self._train_panel(d, x, k, i))
         items = list(self.buf)
         y0 = h - th - 72
         if self.mode in (0, 1):
@@ -118,20 +405,40 @@ class VideoStrip:
         im = _pil(big)
         d = ImageDraw.Draw(im)
         p = self.p
-        _title(d, p, w, "1. Une vidéo, c'est quoi ?", "ESPACE : suite     M : menu")
+        pause = "P : reprendre" if self.paused else "P : pause"
+        hint = {self.FILTER: f"ESPACE : suite   F : autre filtre   {pause}   M : menu",
+                self.TRAIN: f"ESPACE : suite   R : recommencer   {pause}   M : menu",
+                self.NN: f"ESPACE : suite   {pause}   M : menu"}.get(self.mode, "ESPACE : suite     M : menu")
+        _title(d, p, w, "1. Une vidéo, c'est quoi ?", hint)
+        if side is not None:
+            side(d)
+        elif self.mode == self.FC:
+            self._fc_panel(d, w, h)
         d.rectangle((0, h - 72, w, h), fill=(20, 20, 20))
         n = len(items)
         millions = n * frame.shape[0] * frame.shape[1] * 3 / 1e6
         text = [f"{self.SECONDS:.0f} secondes = {n} images de {frame.shape[1]} × {frame.shape[0]} points × 3 couleurs = {millions:.0f} millions de nombres, immobile ou non.",
                 "Une seule image : que fait cette personne ? Va-t-elle lever le bras, ou le baisser ?",
                 "Pour l'ordinateur, il n'y a que ces nombres. Reconnaître une action : passer d'eux à un mot.",
+                "Chaque trait est un poids. Apprendre, c'est régler les poids sur des milliers de jours passés pour que la bonne sortie gagne.",
+                "Plus le réseau est relié à tout, plus il a de poids à apprendre, et plus il lui faut d'exemples.",
+                "Un CNN : un petit filtre de 9 poids, le même partout. À chaque place : multiplier, additionner.",
+                "Un vrai CNN apprend des dizaines de filtres à la fois, réglés pour que sa réponse finale soit juste.",
                 f"Caméra fixe : en jaune, ce qui change d'une image à la suivante ({getattr(self, 'changed', 0.0):.0%} des points). Le mouvement, c'est ça."][self.mode]
         d.text((w // 2, h - 36), text, font=p.f_small, fill=WHITE, anchor="mm")
         return _bgr(im)
 
     def handle_key(self, key):
         if key == 32:
-            self.mode = (self.mode + 1) % 4
+            self.mode = (self.mode + 1) % self.N_MODES
+            self.filtered, self.traj, self.paused = None, None, False   # chaque écran repart du début
+        elif key == ord("f") and self.mode == self.FILTER:
+            self.filter_idx = (self.filter_idx + 1) % len(HAND_FILTERS)
+            self.filtered = None
+        elif key == ord("r") and self.mode == self.TRAIN:
+            self.traj = None
+        elif key == ord("p") and self.mode in (self.NN, self.FILTER, self.TRAIN):
+            self.paused = not self.paused
         return key not in (27, ord("q"), ord("m"))
 
 
@@ -248,7 +555,8 @@ class VideoCNNStage:
             self._fiche(d, x0, 76)
         elif self.phase == "idle":
             for t in ["Un réseau qui connaît 400 actions, appris sur", "environ 240 000 extraits de vidéos YouTube.", "",
-                      "Ses filtres glissent dans l'image ET dans le temps.", "", "Faites une action, puis on regarde sa réponse.", "",
+                      "Ses filtres glissent dans l'image ET dans le temps.", "", "Faites une action, puis on regarde sa réponse.",
+                      "Essayez : un squat, une fente avant, jongler.", "",
                       "I : la fiche du réseau"]:
                 d.text((x0, y), t, font=p.f_small, fill=WHITE); y += 34
         elif self.phase == "wait":
