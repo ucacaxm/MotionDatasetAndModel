@@ -144,7 +144,7 @@ def fr_int(n):
 
 def describe(p):
     i = p.info
-    perso = f" + {i['perso_clips']} de vos exemples" if i.get("perso_clips") else ""
+    perso = f" + {i['perso_clips']} exemples à vous" if i.get("perso_clips") else ""
     body = " (haut du corps)" if p.body == "upper" else ""
     kind = "CNN 1D" if p.arch == "cnn" else p.arch.upper()
     return (f"{kind}{body}  |  {fr_int(p.n_weights)} poids  |  {i.get('players', '?')} joueur(s){perso}  |  "
@@ -286,6 +286,12 @@ class Painter:
         tags = ([f"CACHE : {st['cache']}"] if st["cache"] else []) + \
                (["GAUCHER"] if st["lefty"] else []) + (["CONTINU"] if st["live"] else []) + \
                [f"{st['fps']:.0f} img/s"] + (["TAB : modèle suivant"] if st.get("choices") else []) +                (["E : explications"] if st.get("cards") else []) + ["H : aide"]
+        # Pas de chevauchement avec la description : on retire d'abord les indications les moins utiles.
+        room = w - 60 - d.textlength(st["model_desc"], font=self.f_small)
+        for drop in ("E : explications", "TAB : modèle suivant", f"{st['fps']:.0f} img/s", "H : aide"):
+            if d.textlength("    ".join(tags), font=self.f_small) <= room:
+                break
+            tags = [t for t in tags if t != drop]
         d.text((w - 20, 12), "    ".join(tags), font=self.f_small, fill=(190, 190, 190), anchor="ra")
 
         # Résultat + confiance du modèle pour ce geste.
@@ -334,7 +340,7 @@ class Painter:
                 d.text((x0, y + 55 + 38 * i), str(i + 1), font=self.f_key, fill=(255, 210, 90))
                 d.text((x0 + 50, y + 55 + 38 * i), LABEL_FR[l].capitalize() +
                        ("  (immobile, ou autre mouvement)" if l == NEUTRAL else
-                        "  (les deux bras levés)" if l == "victory" else ""),
+                        "  (un geste à vous, inventé)" if l == "victory" else ""),
                        font=self.f_small, fill=(230, 230, 230))
             d.text((x0, y + 55 + 38 * len(train.PERSO_LABELS) + 10), "Puis 3, 2, 1 : vous avez 3 s pour le faire.",
                    font=self.f_small, fill=(255, 210, 90))
@@ -632,7 +638,9 @@ def main():
             torch.set_num_threads(max(1, (os.cpu_count() or 2) // 2))   # laisser du CPU à MediaPipe
             # Fine-tuning du MLP 45 joueurs (corps entier ou haut du corps) : ~5 s au lieu de ~1 min
             # pour un réentraînement complet. Victoire enregistrée : un neurone de sortie en plus.
-            grid = upper_models if body == "upper" and upper_models.get("mlp") else models
+            # Toujours le MLP « haut du corps » s'il existe : il marche jambes visibles ou non, donc la touche 0
+            # donne vraiment le modèle perso (un modèle corps entier serait remplacé sans prévenir, jambes hors champ).
+            grid = upper_models if upper_models.get("mlp") else models
             base = grid["mlp"][max(grid["mlp"])].path
             train.finetune(base, train.load_perso(), perso_path, progress=lambda f: training.update(progress=f))
             training["model"] = Predictor(perso_path)
@@ -897,6 +905,9 @@ def main():
             print("Modèle :", describe(current()))
         elif key == ord("0") and perso_model is not None:
             use_perso = True
+            note_until = now + 4.0
+            note = ("Votre modèle : " + ", ".join(HEADS_FR[h] for h in perso_model.heads) if current() is perso_model
+                    else "Modèle perso corps entier : reculez, il faut voir les jambes (ou D D puis T pour le refaire)")
             print("Modèle :", describe(current()))
         elif key == 9:                                # TAB : modèle suivant de la liste
             i = -1 if use_perso or (arch, n_players) not in choices else choices.index((arch, n_players))
