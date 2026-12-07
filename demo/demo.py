@@ -356,6 +356,7 @@ class Painter:
                     ("1 ... %d" % st["n_sizes"], "choisir le modèle (liste en bas de l'écran)"),
                     ("TAB", "modèle suivant"),
                     ("I", "le poids des réseaux : MLP, CNN, CNN vidéo"),
+                    ("A", "afficher / masquer les points rouges"),
                     ("ESPACE", "compte à rebours 3, 2, 1 puis geste"),
                     ("R", "enregistrer un exemple de geste"),
                     ("T", "fine-tuning avec vos exemples (~5 s), puis 0"),
@@ -536,6 +537,7 @@ def main():
     show_help, help_until = False, None
     show_weights, weights_until = False, 0.0         # touche I
     card = None                                      # touche E : n° de la fiche d'explication affichée
+    show_att = True                                  # touche A : le cadre des points rouges (étape 5)
     probs, result, result_until = None, None, 0.0
     live, live_probs, last_live = False, None, 0.0   # mode continu (touche C)
     cache_idx = 0                                    # partie du corps cachée au modèle (touche K)
@@ -885,7 +887,7 @@ def main():
             "choices": choice_labels() if step in (5, None) and essai is None else None})
         if card is not None and step in CARDS:        # fiche d'explication : à gauche, à la place des points rouges
             draw_card(frame, painter, step, card)
-        elif step == 5 and attention is not None:    # après les fonds de l'overlay, pour rester lisible
+        elif step == 5 and attention is not None and show_att:   # après les fonds de l'overlay, pour rester lisible
             draw_attention(frame, painter, attention, now)
         cv2.imshow(win, frame)
 
@@ -922,6 +924,9 @@ def main():
         elif key == ord("e") and step in CARDS:      # fiche suivante ; après la dernière, on ferme
             card = 0 if card is None else (card + 1 if card + 1 < len(CARDS[step]) else None)
             show_help = False
+        elif key == ord("a"):
+            show_att = not show_att
+            note, note_until = ("Points rouges affichés" if show_att else "Points rouges masqués (A pour les revoir)"), now + 2.0
         elif key == ord("i"):
             show_weights, weights_until = not show_weights, 0.0
         elif key == ord("r") and countdown_end is None and record_end is None:

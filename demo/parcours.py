@@ -712,7 +712,7 @@ def make_attention(lm, att, label):
 def draw_attention(img, p, a, now):
     """Le geste rejoué : plus un point est gros et rouge, plus il a pesé dans la réponse."""
     h = img.shape[0]
-    x0, y0, x1, y1 = 20, 70, 390, h - 190
+    x0, y0, x1, y1 = 20, 70, 330, h - 350          # au-dessus du bandeau du résultat (h - 170) et de la liste
     roi = img[y0:y1 + 130, x0:x1]
     roi[:] = (roi * 0.15 + 12).astype(np.uint8)
     lm, att = a["lm"], a["att"]
