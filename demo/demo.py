@@ -492,15 +492,24 @@ def main():
     attention = None                                 # étape 5 : ce que le réseau a regardé
 
     def go_menu():
-        nonlocal stage, step, essai, quiz, explainer, attention, cache_idx, show_help
-        stage, step, essai, quiz, explainer, attention = Menu(painter), None, None, None, None, None
-        cache_idx, show_help = 0, False
+        nonlocal stage, step, essai, quiz, explainer
+        stage, step, essai, quiz, explainer = Menu(painter), None, None, None, None
+        reset_view()
+
+    def reset_view():
+        """Remet l'affichage et le suivi du corps dans l'état du lancement de la démo."""
+        nonlocal view, view_seen, view_since, pixel_view, show_skel, live, live_probs, attention
+        nonlocal countdown_end, record_end, choosing, cache_idx, show_help, show_weights, weights_until
+        view, view_seen, view_since = "full", "full", 0.0
+        pixel_view, show_skel, live, live_probs, attention = 0, True, False, None, None
+        countdown_end = record_end = None
+        choosing, cache_idx, show_help, show_weights, weights_until = False, 0, False, False, 0.0
         buf.clear(); spotter.active_since = None
 
     def go_step(goal):
         nonlocal stage, step, essai, quiz, result, probs
         stage, step, result, probs = None, goal if isinstance(goal, int) else None, None, None
-        buf.clear(); spotter.active_since = None
+        reset_view()
         if goal == 1:
             stage = VideoStrip(painter)
         elif goal == 2:
@@ -745,7 +754,8 @@ def main():
                 frame[:] = 18
         elif pixel_view:
             painter.pixels(frame, pixel_cell, numbers_only=pixel_view == 2)
-        elif show_skel and pts2d is not None:
+        # Le squelette : toujours à l'étape 4 (c'est son sujet), ailleurs seulement sans la vue en nombres.
+        if show_skel and pts2d is not None and (step == 4 or not pixel_view):
             painter.skeleton(frame, pts2d, vis, flipped=False, hidden=hidden_drawn())
 
         if step == 4:
