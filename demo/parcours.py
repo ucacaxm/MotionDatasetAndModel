@@ -661,16 +661,12 @@ class PhotoStage:
 # --------------------------------------------------------------------------- #
 # Étape 4 : le mouvement vu comme une image
 # --------------------------------------------------------------------------- #
-def draw_movement(img, p, lm, now, warn=None):
+def draw_movement(img, p, lm, now, unseen=None):
     """Panneau : lignes = coordonnées des 33 points, colonnes = temps, cadre = filtre du CNN.
-    warn : avertissement écrit en bas de l'écran (ex. bras hors de vue)."""
+    unseen : (T, 33) booléens, articulations non vues par la caméra : valeur mise à 0, case noire."""
     h, w = img.shape[:2]
-    if warn:
-        pi = _pil(img); d = ImageDraw.Draw(pi)
-        d.text((20, h - 40), warn, font=p.f_key, fill=(255, 150, 60), stroke_width=2, stroke_fill=(0, 0, 0))
-        img[:] = _bgr(pi)
     x0, y0, x1, y1 = int(w * 0.5), 100, w - 30, int(h * 0.72)
-    img[y0 - 40:y1 + 100, x0 - 20:x1 + 20] = (img[y0 - 40:y1 + 100, x0 - 20:x1 + 20] * 0.25 + 12).astype(np.uint8)
+    img[y0 - 40:y1 + 128, x0 - 20:x1 + 20] = (img[y0 - 40:y1 + 128, x0 - 20:x1 + 20] * 0.25 + 12).astype(np.uint8)
     if lm is None or len(lm) < 5:
         pi = _pil(img); d = ImageDraw.Draw(pi)
         d.text((x0, y0), "Placez-vous devant la caméra, corps entier visible", font=p.f_small, fill=WHITE)
@@ -678,10 +674,15 @@ def draw_movement(img, p, lm, now, warn=None):
         return
     torso = np.linalg.norm(lm[:, 11] - lm[:, 23], axis=-1).mean() + 1e-6
     m = (lm - lm[:, [23, 24]].mean(1, keepdims=True)) / torso
+    off = np.zeros((len(m), 33), bool) if unseen is None or len(unseen) != len(m) else unseen
+    m[off] = 0                                                   # non vue : valeur nulle
     m = m.reshape(len(m), -1).T                                  # (99, T)
     u = np.clip((m + 2) / 4, 0, 1)
     cell = cv2.resize((u * 255).astype(np.uint8), (x1 - x0, y1 - y0), interpolation=cv2.INTER_NEAREST)
-    img[y0:y1, x0:x1] = cv2.applyColorMap(cell, cv2.COLORMAP_VIRIDIS)
+    color = cv2.applyColorMap(cell, cv2.COLORMAP_VIRIDIS)
+    hole = cv2.resize(np.repeat(off, 3, axis=1).T.astype(np.uint8), (x1 - x0, y1 - y0), interpolation=cv2.INTER_NEAREST)
+    color[hole > 0] = 0                                          # et dessinée en noir, pour qu'on la voie
+    img[y0:y1, x0:x1] = color
     T = len(lm)
     kw = max(6, int((x1 - x0) * 5 / T))                          # filtre de 5 images du CNN
     kx = x0 + int(((now * 0.25) % 1.0) * (x1 - x0 - kw))
@@ -692,6 +693,7 @@ def draw_movement(img, p, lm, now, warn=None):
     d.text((x0, y1 + 6), "33 points × (x, y, z)", font=p.f_small, fill=WHITE)
     d.text((x0, y1 + 36), "Le filtre (cadre blanc) glisse dans le temps :", font=p.f_small, fill=WHITE)
     d.text((x0, y1 + 62), "il cherche des motifs, comme sur une photo.", font=p.f_small, fill=WHITE)
+    d.text((x0, y1 + 92), "En noir : articulation non vue, sa valeur est nulle (0).", font=p.f_small, fill=GREY)
     img[:] = _bgr(pi)
 
 

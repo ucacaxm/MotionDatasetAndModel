@@ -409,6 +409,19 @@ def window_motion(buf, t_end, seconds, lefty):
     return mirror(lm) if lefty else lm
 
 
+def window_unseen(shown, t_end, seconds, lefty):
+    """Les articulations non vues, aux mêmes instants que window_motion -> (T, 33) booléens."""
+    items = [(t, s) for t, _, s in shown if t >= t_end - seconds]
+    if len(items) < 5:
+        return None
+    times = np.array([t for t, _ in items])
+    seen = np.stack([s for _, s in items]).astype(np.float32)
+    t_new = np.arange(times[0], times[-1] + 1e-9, 1.0 / TARGET_FPS)
+    vis = np.stack([np.interp(t_new, times, seen[:, j]) for j in range(33)], 1)
+    off = vis < 0.5
+    return off[:, MIRROR_IDX] if lefty else off
+
+
 def wrist_speed(buf):
     """Vitesse max des poignets sur les ~0,15 dernières secondes, en tailles de torse / s."""
     if len(buf) < 3:
@@ -691,7 +704,10 @@ def main():
         person = bool(res.pose_world_landmarks)
         if person:
             lm = np.array([[p.x, p.y, p.z] for p in res.pose_world_landmarks[0]], np.float32) * MP_FLIP
-            shown.append((t, lm))
+            lm2d = res.pose_landmarks[0]
+            seen = np.array([q.visibility >= MIN_VISIBILITY and -0.05 <= q.x <= 1.05 and -0.05 <= q.y <= 1.05
+                             for q in lm2d])
+            shown.append((t, lm, seen))
         while shown and shown[0][0] < t - 2 * WINDOW_S:
             shown.popleft()
         if body_ok and person:
@@ -721,7 +737,7 @@ def main():
                     record_label = None
                 classify(t, RECORD_S)
         elif not body_ok and person:                  # quelqu'un, mais bras ou mains hors de vue
-            if step != 4:                             # étape 4 : écrit en bas, sous le panneau du mouvement
+            if step != 4:                             # étape 4 : les articulations non vues sont en noir, à 0
                 message = "Bras ou mains hors de vue : reconnaissance du geste impossible"
         elif not body_ok:
             message = ("Placez-vous face à la caméra : buste et bras visibles" if upper_models
@@ -770,9 +786,9 @@ def main():
             painter.skeleton(frame, pts2d, vis, flipped=False, hidden=hidden_drawn())
 
         if step == 4:
-            draw_movement(frame, painter, window_motion(shown, t, WINDOW_S, lefty), now,
-                          warn="Bras ou mains hors de vue : le geste ne pourrait pas être reconnu"
-                          if person and not body_ok else None)
+            items = [(ts, l) for ts, l, _ in shown]
+            draw_movement(frame, painter, window_motion(items, t, WINDOW_S, lefty), now,
+                          unseen=window_unseen(shown, t, WINDOW_S, lefty))
         dt = now - t_prev; t_prev = now
         fps_ema = 0.9 * fps_ema + 0.1 / max(dt, 1e-3)
         painter.overlay(frame, {
