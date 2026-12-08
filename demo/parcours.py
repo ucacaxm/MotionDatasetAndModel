@@ -21,7 +21,7 @@ YELLOW, WHITE, GREY = (255, 210, 90), (255, 255, 255), (170, 170, 170)
 BG = (24, 24, 28)
 
 STEPS = [
-    ("Une vidéo, c'est quoi ?", "une pile d'images, donc des millions de nombres"),
+    ("Image et apprentissage profond", "des nombres, des neurones, des filtres, puis la vidéo"),
     ("Un CNN regarde la vidéo", "il nomme l'action, et on voit où il regarde"),
     ("Du CNN au squelette", "des filtres aux articulations, sur votre photo"),
     ("Le squelette seul", "plus d'image : le mouvement devient un tableau"),
@@ -86,9 +86,11 @@ HAND_FILTERS = [("bords verticaux", np.array([[-1, 0, 1], [-2, 0, 2], [-1, 0, 1]
 
 
 class VideoStrip:
-    """ESPACE : direct -> image figée -> la même en nombres -> un petit réseau de neurones -> réseau complètement connecté -> un filtre qui glisse
-    -> le CNN apprend ses filtres -> ce qui change -> direct."""
-    NN, FC, FILTER, TRAIN, MOTION, N_MODES = 3, 4, 5, 6, 7, 8
+    """ESPACE : image en direct -> la même en nombres -> un petit réseau de neurones -> réseau complètement connecté
+    -> un filtre qui glisse -> le CNN apprend ses filtres -> la vidéo (3 s enregistrées) -> une image figée de cette vidéo
+    -> ce qui change d'une image à la suivante -> image en direct."""
+    LIVE, STILL, NUM, NN, FC, FILTER, TRAIN, MOTION, VIDEO = range(9)
+    ORDER = [LIVE, NUM, NN, FC, FILTER, TRAIN, VIDEO, STILL, MOTION]
     goal = "menu"
     SECONDS, THUMBS = 3.0, 8
     CELL = 40                                        # taille d'une case de l'image en nombres
@@ -97,7 +99,7 @@ class VideoStrip:
     def __init__(self, painter):
         self.p = painter
         self.buf = collections.deque()
-        self.mode, self.still, self.prev = 0, None, None
+        self.mode, self.still, self.prev = self.LIVE, None, None
         self.filter_idx, self.t_filter, self.filtered = 0, 0.0, None
         self.fc, self.traj = None, None
         self.clock, self.t_last, self.paused = 0.0, None, False   # horloge des animations, arrêtée par P
@@ -377,12 +379,12 @@ class VideoStrip:
             big = (frame * 0.25).astype(np.uint8)
             big[moved] = (90, 235, 255)
             self.changed = 0.8 * getattr(self, "changed", 0.0) + 0.2 * float(moved.mean())
-        elif self.mode == 0 or self.still is None:
+        elif self.mode in (self.LIVE, self.VIDEO) or self.still is None:   # direct : l'image figée suit
             self.still = frame
             big = frame.copy()
         else:
             big = self.still.copy()
-            if self.mode == 2:
+            if self.mode == self.NUM:
                 self.p.pixels(big, self.CELL, numbers_only=False)
             elif self.mode == self.NN:
                 big, pos, focus = self._nn_draw(w, h)
@@ -403,7 +405,7 @@ class VideoStrip:
                 side = (lambda d: self._train_panel(d, x, k, i))
         items = list(self.buf)
         y0 = h - th - 72
-        if self.mode in (0, 1):
+        if self.mode in (self.VIDEO, self.STILL):    # la bande des images des 3 dernières secondes
             for i in range(self.THUMBS):
                 big[y0:y0 + th, i * tw:(i + 1) * tw] = items[int(i * (len(items) - 1) / (self.THUMBS - 1))][1]
         im = _pil(big)
@@ -413,7 +415,7 @@ class VideoStrip:
         hint = {self.FILTER: f"ESPACE : suite   F : autre filtre   {pause}   M : menu",
                 self.TRAIN: f"ESPACE : suite   R : recommencer   {pause}   M : menu",
                 self.NN: f"ESPACE : suite   {pause}   M : menu"}.get(self.mode, "ESPACE : suite     M : menu")
-        _title(d, p, w, "1. Une vidéo, c'est quoi ?", hint)
+        _title(d, p, w, "1. Image et apprentissage profond", hint)
         if side is not None:
             side(d)
         elif self.mode == self.FC:
@@ -421,20 +423,22 @@ class VideoStrip:
         d.rectangle((0, h - 72, w, h), fill=(20, 20, 20))
         n = len(items)
         millions = n * frame.shape[0] * frame.shape[1] * 3 / 1e6
-        text = [f"{self.SECONDS:.0f} secondes = {n} images de {frame.shape[1]} × {frame.shape[0]} points × 3 couleurs = {millions:.0f} millions de nombres, immobile ou non.",
-                "Une seule image : que fait cette personne ? Va-t-elle lever le bras, ou le baisser ?",
-                "Pour l'ordinateur, il n'y a que ces nombres. Reconnaître une action : passer d'eux à un mot.",
-                "Chaque trait est un poids. Apprendre, c'est régler les poids sur des milliers de jours passés pour que la bonne sortie gagne.",
-                "Plus le réseau est relié à tout, plus il a de poids à apprendre, et plus il lui faut d'exemples.",
-                "Un CNN : un petit filtre de 9 poids, le même partout. À chaque place : multiplier, additionner.",
-                "Un vrai CNN apprend des dizaines de filtres à la fois, réglés pour que sa réponse finale soit juste.",
-                f"Caméra fixe : en jaune, ce qui change d'une image à la suivante ({getattr(self, 'changed', 0.0):.0%} des points). Le mouvement, c'est ça."][self.mode]
+        H, W = frame.shape[:2]
+        text = {self.LIVE: f"Une image = {W} × {H} points × 3 couleurs = {W * H * 3:,} nombres.".replace(",", " "),
+                self.VIDEO: f"{self.SECONDS:.0f} secondes = {n} images de {frame.shape[1]} × {frame.shape[0]} points × 3 couleurs = {millions:.0f} millions de nombres, immobile ou non.",
+                self.STILL: "Une seule image : que fait cette personne ? Va-t-elle lever le bras, ou le baisser ?",
+                self.NUM: "Pour l'ordinateur, il n'y a que ces nombres. Reconnaître ce qu'il y a dans l'image : passer d'eux à un mot.",
+                self.NN: "Chaque trait est un poids. Apprendre, c'est régler les poids sur des milliers de jours passés pour que la bonne sortie gagne.",
+                self.FC: "Plus le réseau est relié à tout, plus il a de poids à apprendre, et plus il lui faut d'exemples.",
+                self.FILTER: "Un CNN : un petit filtre de 9 poids, le même partout. À chaque place : multiplier, additionner.",
+                self.TRAIN: "Un vrai CNN apprend des dizaines de filtres à la fois, réglés pour que sa réponse finale soit juste.",
+                self.MOTION: f"Caméra fixe : en jaune, ce qui change d'une image à la suivante ({getattr(self, 'changed', 0.0):.0%} des points). Le mouvement, c'est ça."}[self.mode]
         d.text((w // 2, h - 36), text, font=p.f_small, fill=WHITE, anchor="mm")
         return _bgr(im)
 
     def handle_key(self, key):
         if key == 32:
-            self.mode = (self.mode + 1) % self.N_MODES
+            self.mode = self.ORDER[(self.ORDER.index(self.mode) + 1) % len(self.ORDER)]
             self.filtered, self.traj, self.paused = None, None, False   # chaque écran repart du début
         elif key == ord("f") and self.mode == self.FILTER:
             self.filter_idx = (self.filter_idx + 1) % len(HAND_FILTERS)
